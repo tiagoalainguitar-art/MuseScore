@@ -103,12 +103,27 @@ Item {
 
             text: qsTrc("atelier", "Enviar seleção")
             accentButton: true
-            enabled: bridge.connected
+            enabled: bridge.connected && !bridge.busy
 
             navigation.panel: navPanel
             navigation.row: 1
 
             onClicked: bridge.sendSelection()
+        }
+
+        FlatButton {
+            id: cancelButton
+
+            Layout.fillWidth: true
+
+            visible: bridge.busy
+
+            text: qsTrc("atelier", "Cancelar")
+
+            navigation.panel: navPanel
+            navigation.row: 2
+
+            onClicked: bridge.cancelRequest()
         }
 
         StyledFlickable {
@@ -144,7 +159,7 @@ Item {
                 enabled: bridge.hasProposal
 
                 navigation.panel: navPanel
-                navigation.row: 2
+                navigation.row: 3
                 navigation.column: 0
 
                 onClicked: bridge.acceptProposal()
@@ -157,7 +172,7 @@ Item {
                 enabled: bridge.hasProposal
 
                 navigation.panel: navPanel
-                navigation.row: 2
+                navigation.row: 3
                 navigation.column: 1
 
                 onClicked: bridge.rejectProposal()
