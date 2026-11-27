@@ -97,7 +97,7 @@ private:
     // aplicação da proposta
     bool applyProposal(const notation::INotationPtr& notation, const QJsonObject& proposal, QString& error);
     mu::engraving::Part* addPart(const notation::INotationPtr& notation, const QString& museScoreInstrumentId, QString& error);
-    bool replaceRegion(const notation::INotationPtr& notation, mu::engraving::Part* part, int firstNumber, int lastNumber,
+    bool replaceRegion(const notation::INotationPtr& notation, mu::engraving::Part* part, int firstIdx, int lastIdx,
                        const QByteArray& musicXml, QString& error);
     void removeProposalColor(const notation::INotationPtr& notation);
 

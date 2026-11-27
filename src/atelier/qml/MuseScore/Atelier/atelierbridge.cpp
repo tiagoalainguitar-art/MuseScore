@@ -243,18 +243,22 @@ QJsonObject AtelierBridge::buildRequest(const INotationPtr& notation, QString& e
             lastIdx = idx;
         }
     }
-    if (firstIdx < 0 || lastIdx < 0 || numbers[firstIdx] <= 0 || numbers[lastIdx] <= 0) {
-        error = tr("A seleção inclui um compasso de anacruse ou irregular. Por enquanto, selecione só compassos completos.");
+    if (firstIdx < 0 || lastIdx < 0) {
+        error = SELECT_MESSAGE;
         return {};
     }
+    // Compasso de anacruse (número 0) ou irregular (sem número): a posição é que vale; o número é só informativo.
+    const auto informativeNumber = [&numbers](int index) { return numbers[index] > 0 ? numbers[index] : index + 1; };
 
     // Fichas ("p0", "p1"...) das pautas: a posição da pauta na obra.
     const std::vector<Part*>& parts = score->parts();
     QJsonArray selectedTokens;
     for (const Part* selected : range->selectedParts()) {
         for (size_t i = 0; i < parts.size(); ++i) {
-            if (parts[i] == selected) {
-                selectedTokens.append(QStringLiteral("p%1").arg(i));
+            const QString token = QStringLiteral("p%1").arg(i);
+            // Um piano tem duas pautas: a mesma parte pode aparecer duas vezes na seleção.
+            if (parts[i] == selected && !selectedTokens.contains(token)) {
+                selectedTokens.append(token);
             }
         }
     }
@@ -287,8 +291,10 @@ QJsonObject AtelierBridge::buildRequest(const INotationPtr& notation, QString& e
 
     QJsonObject selectionJson;
     selectionJson["musicxml"] = QString::fromUtf8(buffer.data().toQByteArray());
-    selectionJson["start_measure"] = numbers[firstIdx];
-    selectionJson["end_measure"] = numbers[lastIdx];
+    selectionJson["start_measure"] = informativeNumber(firstIdx);
+    selectionJson["end_measure"] = informativeNumber(lastIdx);
+    selectionJson["start_index"] = firstIdx;
+    selectionJson["end_index"] = lastIdx;
     selectionJson["parts"] = selectedTokens;
     selectionJson["whole_score"] = true;
 
@@ -478,8 +484,18 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
                 ok = false;
                 break;
             }
-            if (!replaceRegion(notation, target, op.value(QStringLiteral("start_measure")).toInt(),
-                               op.value(QStringLiteral("end_measure")).toInt(),
+            int firstIdx = 0;
+            int lastIdx = 0;
+            if (op.value(QStringLiteral("start_index")).isDouble() && op.value(QStringLiteral("end_index")).isDouble()) {
+                firstIdx = op.value(QStringLiteral("start_index")).toInt();
+                lastIdx = op.value(QStringLiteral("end_index")).toInt();
+            } else {
+                // Proposta sem posições: usa os números dos compassos.
+                const std::vector<int> numbers = musicXmlMeasureNumbers(score);
+                firstIdx = indexOfNumber(numbers, op.value(QStringLiteral("start_measure")).toInt());
+                lastIdx = indexOfNumber(numbers, op.value(QStringLiteral("end_measure")).toInt());
+            }
+            if (!replaceRegion(notation, target, firstIdx, lastIdx,
                                op.value(QStringLiteral("musicxml")).toString().toUtf8(), error)) {
                 ok = false;
                 break;
@@ -550,16 +566,13 @@ Part* AtelierBridge::addPart(const INotationPtr& notation, const QString& museSc
     return score->parts().back();
 }
 
-bool AtelierBridge::replaceRegion(const INotationPtr& notation, Part* part, int firstNumber, int lastNumber,
+bool AtelierBridge::replaceRegion(const INotationPtr& notation, Part* part, int firstIdx, int lastIdx,
                                   const QByteArray& musicXml, QString& error)
 {
     Score* score = notation->elements()->msScore();
 
-    const std::vector<int> numbers = musicXmlMeasureNumbers(score);
-    const int firstIdx = indexOfNumber(numbers, firstNumber);
-    const int lastIdx = indexOfNumber(numbers, lastNumber);
-    if (firstIdx < 0 || lastIdx < 0 || part->staves().empty()) {
-        error = tr("Não achei os compassos %1 a %2 na partitura.").arg(firstNumber).arg(lastNumber);
+    if (firstIdx < 0 || lastIdx < firstIdx || lastIdx >= static_cast<int>(score->nmeasures()) || part->staves().empty()) {
+        error = tr("Não achei os compassos %1 a %2 na partitura.").arg(firstIdx + 1).arg(lastIdx + 1);
         return false;
     }
 
