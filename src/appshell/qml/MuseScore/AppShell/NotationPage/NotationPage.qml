@@ -35,6 +35,7 @@ import MuseScore.Palette
 import MuseScore.Inspector
 import MuseScore.InstrumentsScene
 import MuseScore.Playback
+import MuseScore.Atelier
 
 DockPage {
     id: root
@@ -356,6 +357,31 @@ DockPage {
             SelectionFilterPanel {
                 navigationSection: selectionFilterPanel.navigationSection
                 navigationOrderStart: selectionFilterPanel.contentNavigationPanelOrderStart
+            }
+        },
+
+        DockPanel {
+            id: atelierPanel
+
+            objectName: root.pageModel.atelierPanelName()
+            title: qsTrc("atelier", "Atelier")
+
+            navigationSection: root.navigationPanelSec(atelierPanel.location)
+
+            width: root.verticalPanelDefaultWidth
+            minimumWidth: root.verticalPanelDefaultWidth
+            maximumWidth: root.verticalPanelDefaultWidth
+
+            minimumHeight: root.panelMinDimension
+            maximumHeight: root.panelMaxDimension
+
+            groupName: root.verticalPanelsGroup
+
+            dropDestinations: root.verticalPanelDropDestinations
+
+            AtelierPanel {
+                navigationSection: atelierPanel.navigationSection
+                navigationOrderStart: atelierPanel.contentNavigationPanelOrderStart
             }
         },
 

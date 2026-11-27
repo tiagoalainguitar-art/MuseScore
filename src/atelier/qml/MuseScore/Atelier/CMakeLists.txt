@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# Atelier: assistente de composição orquestral dentro do MuseScore.
+
+muse_create_qml_module(atelier_qml FOR atelier)
+
+qt_add_qml_module(atelier_qml
+    URI MuseScore.Atelier
+    VERSION 1.0
+    SOURCES
+        atelierbridge.cpp
+        atelierbridge.h
+    QML_FILES
+        AtelierPanel.qml
+    IMPORTS
+        TARGET muse_ui_qml
+        TARGET muse_uicomponents_qml
+)
+
+target_link_libraries(atelier_qml PRIVATE Qt::Network)
+
+fixup_qml_module_dependencies(atelier_qml)

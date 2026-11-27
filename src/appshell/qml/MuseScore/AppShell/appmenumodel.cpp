@@ -303,6 +303,7 @@ MenuItem* AppMenuModel::makeViewMenu()
         makeMenuItem("inspector"),
         makeMenuItem("toggle-selection-filter"),
         historyItem,
+        makeMenuItem("toggle-atelier-panel"),
         makeMenuItem("toggle-navigator"),
         makeMenuItem("toggle-braille-panel"),
         makeMenuItem("toggle-timeline"),

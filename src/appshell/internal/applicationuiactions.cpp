@@ -158,6 +158,13 @@ const UiActionList ApplicationUiActions::m_actions = {
              TranslatableString("action", "Show/hide undo history"),
              Checkable::Yes
              ),
+    UiAction("toggle-atelier-panel",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "&Atelier"),
+             TranslatableString("action", "Show/hide Atelier panel"),
+             Checkable::Yes
+             ),
 
     // Navigator
     UiAction(TOGGLE_NAVIGATOR_ACTION_CODE,
@@ -396,6 +403,7 @@ const QMap<ActionCode, DockName>& ApplicationUiActions::toggleDockActions()
         { "inspector", INSPECTOR_PANEL_NAME },
         { "toggle-selection-filter", SELECTION_FILTERS_PANEL_NAME },
         { "toggle-undo-history-panel", UNDO_HISTORY_PANEL_NAME },
+        { "toggle-atelier-panel", ATELIER_PANEL_NAME },
 
         { TOGGLE_NAVIGATOR_ACTION_CODE, NOTATION_NAVIGATOR_PANEL_NAME },
         { TOGGLE_BRAILLE_ACTION_CODE, NOTATION_BRAILLE_PANEL_NAME },

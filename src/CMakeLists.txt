@@ -56,6 +56,9 @@ else()
     add_subdirectory(stubs/musesounds)
 endif()
 
+# Atelier: painel de IA para orquestração (código novo, fora do núcleo de notação)
+add_subdirectory(atelier)
+
 if (MUE_BUILD_NOTATION_MODULE)
     add_subdirectory(notation)
 else()

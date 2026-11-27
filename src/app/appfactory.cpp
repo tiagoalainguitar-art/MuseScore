@@ -141,6 +141,7 @@
 
 // Modules
 #include "appshell/appshellmodule.h"
+#include "atelier/ateliermodule.h"
 
 #ifdef MUSE_MODULE_AUTOBOT
 #include "autobot/autobotmodule.h"
@@ -347,6 +348,7 @@ std::shared_ptr<muse::IApplication> AppFactory::newGuiApp(const CmdOptions& opti
 #ifdef MUE_BUILD_APPSHELL_MODULE
     app->addModule(new mu::appshell::AppShellModule());
 #endif
+    app->addModule(new mu::atelier::AtelierModule());
 
 #ifdef MUSE_MODULE_AUTOBOT
     app->addModule(new muse::autobot::AutobotModule());
