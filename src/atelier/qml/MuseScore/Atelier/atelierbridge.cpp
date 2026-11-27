@@ -405,6 +405,8 @@ void AtelierBridge::onProposalFinished(QNetworkReply* reply)
         setExplanation(tr("Não consegui aplicar a proposta na partitura: %1").arg(error));
         return;
     }
+    // Tira a seleção para o vermelho da proposta aparecer (notas selecionadas ficam azuis).
+    notation->interaction()->clearSelection();
 
     // Texto do painel: explicação, referências e avisos.
     QString text = json.value(QStringLiteral("explanation")).toString().trimmed();
