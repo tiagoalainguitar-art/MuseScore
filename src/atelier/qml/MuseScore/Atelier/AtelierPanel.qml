@@ -26,7 +26,7 @@ Item {
     // A aba aberta: a posição dela no StackLayout (0 Conversa, 1 Formação, 2 Caderno, 3 Ideias, 4 Versões e Backups, 5 Compor,
     // 6 Biblioteca, 7 Voz, 8 Reaper). Lembrada entre uma sessão e outra, junto com a parte de cada aba.
     property int currentTab: 0
-    readonly property var views: [chatView, formationView, notebookView, ideasView, historyView, comporView, libraryView, voiceView, reaperView]
+    readonly property var views: [chatView, formationView, notebookView, ideasTab, historyView, comporView, libraryView, voiceView, reaperView]
     readonly property var currentView: root.views[root.currentTab]
 
     Component.onCompleted: {
@@ -36,7 +36,7 @@ Item {
             root.currentTab = Math.max(0, Math.min(8, atelierBridge.savedTab()))
         }
         if (atelierBridge.testSection < 0) {
-            for (let i = 4; i <= 8; ++i) {
+            for (let i = 3; i <= 8; ++i) {
                 root.views[i].section = atelierBridge.savedSection(i)
             }
         }
@@ -421,8 +421,8 @@ Item {
                 navigationRowStart: 30
             }
 
-            IdeasView {
-                id: ideasView
+            IdeasTab {
+                id: ideasTab
 
                 bridge: atelierBridge
                 navigationPanel: navPanel

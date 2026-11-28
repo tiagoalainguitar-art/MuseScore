@@ -11,6 +11,7 @@ qt_add_qml_module(atelier_qml
         atelierbridge.cpp
         atelierbridge.h
         atelierbridge_ferramentas.cpp
+        atelierbridge_celular.cpp
         atelierbridge_testes.cpp
         atelierutil.h
     QML_FILES
@@ -19,6 +20,8 @@ qt_add_qml_module(atelier_qml
         FormationView.qml
         NotebookView.qml
         IdeasView.qml
+        IdeasTab.qml
+        CelularView.qml
         BackupsView.qml
         NoticeStrip.qml
         SubTabs.qml

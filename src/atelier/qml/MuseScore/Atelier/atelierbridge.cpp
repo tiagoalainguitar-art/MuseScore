@@ -183,6 +183,8 @@ void AtelierBridge::setConnected(bool connected, const QString& model)
         loadConfig();
         refreshIdeas();
         refreshBackups();
+        m_celularRegistered.clear();   // o cérebro pode ter sido trocado: registra a obra aberta de novo
+        registerCelularWork();
     }
 }
 
@@ -257,6 +259,7 @@ void AtelierBridge::onHealthFinished(QNetworkReply* reply)
         if (m_monthSpend.isEmpty() && !m_usageLoading) {
             refreshUsage();
         }
+        registerCelularWork();   // o título da obra pode ter mudado: só pede ao cérebro se mudou
     } else {
         setConnected(false);
     }
@@ -1595,6 +1598,7 @@ void AtelierBridge::updateWork()
     }
 
     m_workId = id;
+    emit celularChanged();   // "a obra aberta aparece no celular" depende da obra
     m_messages.clear();
     m_decisions.clear();
     setNotebookNotice(QString());
@@ -1604,6 +1608,7 @@ void AtelierBridge::updateWork()
     reloadNotebook();
     refreshIdeas();
     refreshBackups();
+    registerCelularWork();
 }
 
 void AtelierBridge::updateWorkSaved()
@@ -2706,6 +2711,10 @@ void AtelierBridge::autotestStep()
     }
     if (mode == QLatin1String("abas") || mode == QLatin1String("abasverify")) {
         autotestAbasStep(notation);
+        return;
+    }
+    if (mode == QLatin1String("celular")) {
+        autotestCelularStep(notation);
         return;
     }
     if (mode == QLatin1String("semid") || mode == QLatin1String("semidverify")) {

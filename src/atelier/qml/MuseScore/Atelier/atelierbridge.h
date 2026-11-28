@@ -87,6 +87,14 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     Q_PROPERTY(QString backupsInfo READ backupsInfo NOTIFY backupsInfoChanged)
     Q_PROPERTY(QString restoredNote READ restoredNote NOTIFY restoredNoteChanged)
 
+    // celular (Ideias > Celular): o servidor do celular, a rede de casa e a obra que o celular mostra
+    Q_PROPERTY(bool celularRedeLocal READ celularRedeLocal NOTIFY celularChanged)
+    Q_PROPERTY(bool celularServidorLigado READ celularServidorLigado NOTIFY celularChanged)
+    Q_PROPERTY(QString celularServidor READ celularServidor NOTIFY celularChanged)   // "ligado (porta 8766)", "desligado"...
+    Q_PROPERTY(QString celularObra READ celularObra NOTIFY celularChanged)           // a obra aberta aparece (ou não) no celular
+    Q_PROPERTY(QString celularNotice READ celularNotice NOTIFY celularChanged)       // aviso (cérebro antigo, erro)
+    Q_PROPERTY(QString celularStatus READ celularStatus NOTIFY celularChanged)       // o que a última ação fez
+
     // ferramentas das abas Compor, Biblioteca, Voz e Reaper
     Q_PROPERTY(QString selectionInfo READ selectionInfo NOTIFY selectionInfoChanged)   // "Compassos 3 a 6 · Violino" (vazio: nada selecionado)
     Q_PROPERTY(QVariantList partItems READ partItems NOTIFY selectionInfoChanged)       // as pautas da obra: token, name
@@ -155,6 +163,12 @@ public:
     bool backupBusy() const { return m_backupBusy; }
     QString backupsInfo() const { return m_backupsInfo; }
     QString restoredNote() const { return m_restoredNote; }
+    bool celularRedeLocal() const { return m_celularRede; }
+    bool celularServidorLigado() const { return m_celularServerOn; }
+    QString celularServidor() const;
+    QString celularObra() const;
+    QString celularNotice() const { return m_celularNotice; }
+    QString celularStatus() const { return m_celularStatus; }
     int testTab() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_ABA") ? qEnvironmentVariableIntValue("ATELIER_AUTOTEST_ABA") : -1; }
     int testWidth() const { return qEnvironmentVariableIntValue("ATELIER_AUTOTEST_LARGURA"); }
     bool testMenu() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_MENU"); }   // só para a captura de tela: abre a lista de abas
@@ -206,6 +220,12 @@ public:
     Q_INVOKABLE void refreshBackups();
     Q_INVOKABLE void backupFromPanel();                    // "Fazer backup agora"
     Q_INVOKABLE void restoreBackup(const QString& id);     // cria a cópia restaurada e a abre em outra janela
+
+    // celular (cérebro: /v1/celular-admin/*; o servidor do celular é outro programa, aberto por iniciar-celular.cmd)
+    Q_INVOKABLE void refreshCelular();                    // estado do pareamento, da rede de casa e do servidor do celular
+    Q_INVOKABLE void watchCelular(bool on);               // a tela do celular está à vista: confere o servidor a cada 5 s
+    Q_INVOKABLE void openCelularPairing();                // abre a página de pareamento do cérebro no navegador
+    Q_INVOKABLE void setCelularRedeLocal(bool on);        // "Usar a rede de casa"
 
     // pastas (cérebro: /v1/config)
     Q_INVOKABLE void chooseCloudFolder();
@@ -282,6 +302,7 @@ signals:
     void backupBusyChanged();
     void backupsInfoChanged();
     void restoredNoteChanged();
+    void celularChanged();
     void ideaCreated();      // a ideia foi guardada (a tela pode limpar o campo)
     void ideaSentToChat();   // o painel pode mostrar a aba Chat
     void menuRequested();           // só para a captura de tela: abre a lista de abas
@@ -365,6 +386,12 @@ private:
     bool learningRegionIsValid(const notation::INotationPtr& notation, const LearningRecord& record) const;
     void watchProject();
     void learningNote(const QString& line);
+
+    // celular
+    void registerCelularWork();                           // a obra aberta (id e título) entra na lista de obras do celular
+    void probeCelularServer(int port, bool https);
+    void setCelularStatus(const QString& text);
+    void autotestCelularStep(const notation::INotationPtr& notation);
 
     // ideias, backups e pastas
     void loadConfig();
@@ -461,6 +488,19 @@ private:
     QString m_backupsInfo;               // nota neutra da aba Backups (cópias de uma sessão anterior)
     QString m_restoredNote;              // a obra aberta é uma cópia restaurada
     QString m_restoredPath;              // a última cópia restaurada (só para o teste automático)
+
+    // celular
+    bool m_celularRede = false;          // o ajuste rede_local do cérebro
+    bool m_celularServerOn = false;      // o servidor do celular responde na porta anotada
+    bool m_celularServerKnown = false;   // já conferido (senão: "conferindo...")
+    int m_celularPort = 0;
+    QString m_celularNotice;
+    QString m_celularStatus;
+    QString m_celularRegistered;         // id e título (separados por quebra de linha) da última obra registrada com sucesso; vazio: nenhuma
+    QString m_celularRegisteredTitle;
+    bool m_celularRegistering = false;
+    bool m_celularRegisterAgain = false;
+    QTimer m_celularTimer;
 
     // obra e caderno
     QString m_workId;
