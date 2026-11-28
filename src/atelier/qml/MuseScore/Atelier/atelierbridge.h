@@ -24,15 +24,16 @@
 #include "actions/iactionsdispatcher.h"
 #include "async/asyncable.h"
 #include "modularity/ioc.h"
-#include "ui/imainwindow.h"
 
+#include "iatelierbackup.h"
 #include "context/iglobalcontext.h"
 #include "notation/iinstrumentsrepository.h"
 #include "project/inotationproject.h"
 #include "project/inotationwritersregister.h"
 #include "project/iprojectcreator.h"
+#include "project/iprojectfilescontroller.h"
+#include "iinteractive.h"
 
-class QEvent;
 class QJsonDocument;
 class QNetworkReply;
 
@@ -73,13 +74,29 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     Q_PROPERTY(QString formationNotice READ formationNotice NOTIFY formationNoticeChanged)
     Q_PROPERTY(QString monthSpend READ monthSpend NOTIFY monthSpendChanged)
 
+    Q_PROPERTY(QVariantList ideas READ ideas NOTIFY ideasChanged)
+    Q_PROPERTY(QString ideasNotice READ ideasNotice NOTIFY ideasNoticeChanged)
+    Q_PROPERTY(QString ideasStatus READ ideasStatus NOTIFY ideasStatusChanged)
+    Q_PROPERTY(QString ideasFolder READ ideasFolder NOTIFY foldersChanged)
+    Q_PROPERTY(QString cloudFolder READ cloudFolder NOTIFY foldersChanged)
+    Q_PROPERTY(QVariantList backups READ backups NOTIFY backupsChanged)
+    Q_PROPERTY(QString backupsNotice READ backupsNotice NOTIFY backupsNoticeChanged)
+    Q_PROPERTY(QString backupsStatus READ backupsStatus NOTIFY backupsStatusChanged)
+    Q_PROPERTY(bool backupBusy READ backupBusy NOTIFY backupBusyChanged)
+
+    // só para o teste automático: ATELIER_AUTOTEST_ABA (aba aberta ao ligar) e ATELIER_AUTOTEST_LARGURA (painel mais estreito)
+    Q_PROPERTY(int testTab READ testTab CONSTANT)
+    Q_PROPERTY(int testWidth READ testWidth CONSTANT)
+
     QML_ELEMENT
 
     muse::ContextInject<context::IGlobalContext> globalContext = { this };
     muse::ContextInject<notation::IInstrumentsRepository> instrumentsRepository = { this };
     muse::ContextInject<project::INotationWritersRegister> writers = { this };
     muse::ContextInject<muse::actions::IActionsDispatcher> dispatcher = { this };
-    muse::ContextInject<muse::ui::IMainWindow> mainWindow = { this };
+    muse::ContextInject<IAtelierBackup> backup = { this };
+    muse::ContextInject<project::IProjectFilesController> projectFiles = { this };
+    muse::ContextInject<muse::IInteractive> interactive = { this };
     muse::GlobalInject<project::IProjectCreator> projectCreator;
 
 public:
@@ -108,6 +125,17 @@ public:
     QVariantList savedFormations() const { return m_savedFormations; }
     QString formationNotice() const { return m_formationNotice; }
     QString monthSpend() const { return m_monthSpend; }
+    QVariantList ideas() const { return m_ideas; }
+    QString ideasNotice() const { return m_ideasNotice; }
+    QString ideasStatus() const { return m_ideasStatus; }
+    QString ideasFolder() const { return m_ideasFolder; }
+    QString cloudFolder() const { return m_cloudFolder; }
+    QVariantList backups() const { return m_backups; }
+    QString backupsNotice() const { return m_backupsNotice; }
+    QString backupsStatus() const { return m_backupsStatus; }
+    bool backupBusy() const { return m_backupBusy; }
+    int testTab() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_ABA") ? qEnvironmentVariableIntValue("ATELIER_AUTOTEST_ABA") : -1; }
+    int testWidth() const { return qEnvironmentVariableIntValue("ATELIER_AUTOTEST_LARGURA"); }
 
     Q_INVOKABLE void refreshHealth();
     Q_INVOKABLE void sendSelection();
@@ -115,7 +143,7 @@ public:
     Q_INVOKABLE void acceptProposal();
     Q_INVOKABLE void rejectProposal();
     Q_INVOKABLE void flushLearning();   // o painel foi escondido: manda uma versão final provisória (não fecha a proposta)
-    Q_INVOKABLE void backupNow(const QString& reason);   // grava uma cópia da obra na pasta de backups do cérebro (sem salvar a obra)
+    Q_INVOKABLE void backupNow(const QString& reason);   // pede ao serviço de backup (que vive com o programa) uma cópia da obra, sem salvá-la
 
     // obra e caderno
     Q_INVOKABLE void loadWork();
@@ -132,8 +160,22 @@ public:
     Q_INVOKABLE void saveFormation(const QString& name);
     Q_INVOKABLE void deleteFormation(const QString& name);
 
-protected:
-    bool eventFilter(QObject* watched, QEvent* event) override;   // janela fechando: última chance de um backup
+    // ideias (pasta escolhida pelo compositor; o cérebro lê e grava)
+    Q_INVOKABLE void refreshIdeas();
+    Q_INVOKABLE void createIdea(const QString& text);
+    Q_INVOKABLE void archiveIdea(const QString& id);
+    Q_INVOKABLE void sendIdeaToChat(const QString& id);   // põe o texto da ideia na caixa de pedido do chat
+
+    // backups
+    Q_INVOKABLE void refreshBackups();
+    Q_INVOKABLE void backupFromPanel();                    // "Fazer backup agora"
+    Q_INVOKABLE void restoreBackup(const QString& id);     // cria a cópia restaurada e a abre em outra janela
+
+    // pastas (cérebro: /v1/config)
+    Q_INVOKABLE void chooseCloudFolder();
+    Q_INVOKABLE void chooseIdeasFolder();
+    Q_INVOKABLE void setCloudFolder(const QString& path);   // texto vazio tira a pasta
+    Q_INVOKABLE void setIdeasFolder(const QString& path);
 
 signals:
     void connectedChanged();
@@ -153,6 +195,16 @@ signals:
     void savedFormationsChanged();
     void formationNoticeChanged();
     void monthSpendChanged();
+    void ideasChanged();
+    void ideasNoticeChanged();
+    void ideasStatusChanged();
+    void foldersChanged();
+    void backupsChanged();
+    void backupsNoticeChanged();
+    void backupsStatusChanged();
+    void backupBusyChanged();
+    void ideaCreated();      // a ideia foi guardada (a tela pode limpar o campo)
+    void ideaSentToChat();   // o painel pode mostrar a aba Chat
 
 private:
     static constexpr int POLL_INTERVAL_MS = 5000;
@@ -160,7 +212,6 @@ private:
     static constexpr int PROPOSAL_TIMEOUT_MS = 90000;
     static constexpr int API_TIMEOUT_MS = 10000;
     static constexpr int MAX_INSTRUMENT_COUNT = 8;
-    static constexpr int BACKUP_INTERVAL_MS = 10 * 60 * 1000;   // a cada 10 minutos, se a obra mudou
     static constexpr size_t MAX_TRACKED_PROPOSALS = 20;   // aceitas sem versão final que a ponte acompanha
 
     void setConnected(bool connected, const QString& model = QString());
@@ -201,15 +252,19 @@ private:
     void watchProject();
     void learningNote(const QString& line);
 
-    // backup automático: "dispara e esquece" (erro vai para o registro, nunca para uma janela)
-    void scheduleBackup(const QString& reason);       // adia para depois do que está acontecendo agora
-    void backupBeforeClosing();
-    void finishBackup(bool ok, const QString& text, const std::weak_ptr<project::INotationProject>& project);
-    void backupNote(const QString& line);
+    // ideias, backups e pastas
+    void loadConfig();
+    void putFolder(const QString& key, const QString& path);
+    void setIdeasStatus(const QString& text);
+    void setBackupsStatus(const QString& text);
+    void setApplying(bool applying);   // mudanças do próprio Atelier não contam como "a obra mudou" para o backup
+    QString restoreDirectory() const;
+    void onBackupFinished();
 
     // teste automático (só com a variável de ambiente ATELIER_AUTOTEST; ver fork/LEIA-ME.md)
     void startAutotest();
     void autotestBackupStep(const notation::INotationPtr& notation);
+    void autotestAbasStep(const notation::INotationPtr& notation);
     void autotestStep();
     void autotestSelect(const notation::INotationPtr& notation);
     void autotestLog(const QString& line);
@@ -267,13 +322,18 @@ private:
     std::vector<LearningRecord> m_acceptedLearning;  // aceitas e ainda sem versão final
     std::weak_ptr<project::INotationProject> m_watchedProject;
 
-    // backup automático
-    QTimer m_backupTimer;
-    bool m_backupDirty = false;          // a obra mudou desde o último backup
-    bool m_backupRunning = false;
-    QString m_backupQueuedReason;        // pedido que chegou com outro backup em andamento
-    QString m_lastBackupNote;
-    int m_backupsDone = 0;               // só para o teste automático
+    // ideias, backups e pastas
+    QVariantList m_ideas;
+    QString m_ideasNotice;
+    QString m_ideasStatus;
+    QString m_ideasFolder;
+    QString m_cloudFolder;
+    QVariantList m_backups;
+    QString m_backupsNotice;
+    QString m_backupsStatus;
+    bool m_backupBusy = false;           // "Fazer backup agora" em andamento
+    int m_backupsBeforeManual = 0;       // quantas cópias havia quando o botão foi apertado
+    QString m_restoredPath;              // a última cópia restaurada (só para o teste automático)
 
     // obra e caderno
     QString m_workId;

@@ -15,6 +15,9 @@ qt_add_qml_module(atelier_qml
         ChatView.qml
         FormationView.qml
         NotebookView.qml
+        IdeasView.qml
+        BackupsView.qml
+        NoticeStrip.qml
     IMPORTS
         TARGET muse_ui_qml
         TARGET muse_uicomponents_qml

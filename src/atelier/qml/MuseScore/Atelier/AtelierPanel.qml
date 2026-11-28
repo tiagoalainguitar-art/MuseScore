@@ -22,11 +22,27 @@ Item {
         id: atelierBridge
     }
 
+    // Só para o teste automático (ver fork/LEIA-ME.md): abre numa aba e/ou com o painel mais estreito.
+    Component.onCompleted: {
+        if (atelierBridge.testTab >= 0) {
+            tabBar.currentIndex = atelierBridge.testTab
+        }
+    }
+
     // Painel escondido (outra aba, por exemplo): manda uma versão final provisória ao cérebro, sem fechar a proposta.
     // Só com a janela viva: com o programa fechando não se mexe na partitura.
     onVisibleChanged: {
         if (!visible && Window.window && Window.window.visible) {
             atelierBridge.flushLearning()
+        }
+    }
+
+    // "Mandar ao chat" (aba Ideias) preenche a caixa de pedido: mostra a aba Chat.
+    Connections {
+        target: atelierBridge
+
+        function onIdeaSentToChat() {
+            tabBar.currentIndex = 0
         }
     }
 
@@ -42,6 +58,7 @@ Item {
         anchors {
             fill: parent
             margins: 12
+            rightMargin: 12 + (atelierBridge.testWidth > 0 ? Math.max(0, root.width - atelierBridge.testWidth) : 0)
         }
 
         spacing: 8
@@ -95,11 +112,12 @@ Item {
             id: tabBar
 
             Layout.fillWidth: true
-            spacing: 12
+            spacing: 0
 
             StyledTabButton {
                 text: qsTrc("atelier", "Chat")
                 fillWidth: true
+                font: isCurrent ? ui.theme.bodyBoldFont : ui.theme.bodyFont   // cinco abas cabem nos 300 px do painel
 
                 navigation.panel: navPanel
                 navigation.row: 0
@@ -109,6 +127,7 @@ Item {
             StyledTabButton {
                 text: qsTrc("atelier", "Formação")
                 fillWidth: true
+                font: isCurrent ? ui.theme.bodyBoldFont : ui.theme.bodyFont   // cinco abas cabem nos 300 px do painel
 
                 navigation.panel: navPanel
                 navigation.row: 0
@@ -118,10 +137,31 @@ Item {
             StyledTabButton {
                 text: qsTrc("atelier", "Caderno")
                 fillWidth: true
+                font: isCurrent ? ui.theme.bodyBoldFont : ui.theme.bodyFont   // cinco abas cabem nos 300 px do painel
 
                 navigation.panel: navPanel
                 navigation.row: 0
                 navigation.column: 2
+            }
+
+            StyledTabButton {
+                text: qsTrc("atelier", "Ideias")
+                fillWidth: true
+                font: isCurrent ? ui.theme.bodyBoldFont : ui.theme.bodyFont   // cinco abas cabem nos 300 px do painel
+
+                navigation.panel: navPanel
+                navigation.row: 0
+                navigation.column: 3
+            }
+
+            StyledTabButton {
+                text: qsTrc("atelier", "Backups")
+                fillWidth: true
+                font: isCurrent ? ui.theme.bodyBoldFont : ui.theme.bodyFont   // cinco abas cabem nos 300 px do painel
+
+                navigation.panel: navPanel
+                navigation.row: 0
+                navigation.column: 4
             }
         }
 
@@ -147,6 +187,18 @@ Item {
                 bridge: atelierBridge
                 navigationPanel: navPanel
                 navigationRowStart: 30
+            }
+
+            IdeasView {
+                bridge: atelierBridge
+                navigationPanel: navPanel
+                navigationRowStart: 40
+            }
+
+            BackupsView {
+                bridge: atelierBridge
+                navigationPanel: navPanel
+                navigationRowStart: 60
             }
         }
 

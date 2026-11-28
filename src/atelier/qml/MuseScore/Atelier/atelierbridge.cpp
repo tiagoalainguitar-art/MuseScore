@@ -12,7 +12,6 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
-#include <QEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -21,9 +20,9 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QUrl>
-#include <QUuid>
 
 #include "draw/types/color.h"
 #include "io/buffer.h"
@@ -61,8 +60,6 @@ const muse::draw::Color PROPOSAL_COLOR(0xC0, 0x39, 0x2B);
 
 const QString SELECT_MESSAGE = QObject::tr("Selecione pelo menos um compasso com notas.");
 
-//! A etiqueta, dentro do arquivo da obra, que guarda a identidade do caderno.
-const muse::String WORK_ID_TAG = u"atelierId";
 const QString MODE_ORCHESTRATE = QStringLiteral("orquestrar");
 const QString MODE_EDIT = QStringLiteral("editar");
 
@@ -227,22 +224,9 @@ AtelierBridge::AtelierBridge(QObject* parent)
     });
     watchNotation();
 
-    // Backup automático: a cada 10 minutos (se a obra mudou) e antes de a janela ou a obra fechar.
-    // ATELIER_BACKUP_INTERVAL_MS troca o intervalo (só para o teste automático).
-    qApp->installEventFilter(this);
-    dispatcher()->preDispatch().onReceive(this, [this](const muse::actions::ActionCode& code) {
-        if (code == "file-close" || code == "quit") {
-            backupBeforeClosing();
-        }
-    });
-    const int interval = qEnvironmentVariableIntValue("ATELIER_BACKUP_INTERVAL_MS");
-    m_backupTimer.setInterval(interval > 0 ? interval : BACKUP_INTERVAL_MS);
-    connect(&m_backupTimer, &QTimer::timeout, this, [this]() {
-        if (m_backupDirty) {
-            backupNow(QStringLiteral("a cada 10 minutos"));
-        }
-    });
-    m_backupTimer.start();
+    // O backup automático (relógio de 10 minutos, "proposta aceita", ganchos de fechar) é do serviço AtelierBackup, que
+    // vive com o programa e não com este painel. Aqui só se acompanha o que ele faz, para atualizar a aba Backups.
+    backup()->backupsChanged().onNotify(this, [this]() { onBackupFinished(); });
 
     if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST")) {
         QTimer::singleShot(12000, this, &AtelierBridge::startAutotest);
@@ -294,6 +278,9 @@ void AtelierBridge::setConnected(bool connected, const QString& model)
         loadSavedFormations();
         refreshUsage();
         reloadNotebook();
+        loadConfig();
+        refreshIdeas();
+        refreshBackups();
     }
 }
 
@@ -650,7 +637,7 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
 
     static const QRegularExpression tokenPattern(QStringLiteral("^p(\\d+)$"));
     const size_t startIdx = undo->currentStateIndex();
-    m_applying = true;
+    setApplying(true);
 
     // Os "pN" valem para as pautas de ANTES da proposta: guarda os ponteiros agora, porque criar pautas pode
     // deslocar os índices de score->parts() (os objetos Part continuam os mesmos).
@@ -737,7 +724,7 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
         }
     }
 
-    m_applying = false;
+    setApplying(false);
     if (ok) {
         m_proposalNotation = notation;
         m_stateIndexAfterProposal = undo->currentStateIndex();
@@ -973,7 +960,7 @@ void AtelierBridge::acceptProposal()
     if (notation) {
         removeProposalColor(notation);
     }
-    scheduleBackup(QStringLiteral("proposta aceita"));
+    backup()->requestBackup(QStringLiteral("proposta aceita"));
 }
 
 void AtelierBridge::rejectProposal()
@@ -995,9 +982,9 @@ void AtelierBridge::rejectProposal()
         return;
     }
 
-    m_applying = true;
+    setApplying(true);
     notation->interaction()->undo();
-    m_applying = false;
+    setApplying(false);
 
     forgetProposal();
     setExplanation(tr("Proposta rejeitada. A partitura voltou ao que era."));
@@ -1027,9 +1014,6 @@ void AtelierBridge::watchNotation()
 
 void AtelierBridge::onUndoStackChanged()
 {
-    if (!m_applying) {
-        m_backupDirty = true;   // a obra mudou desde o último backup
-    }
     if (m_applying || !m_hasProposal) {
         return;
     }
@@ -1056,7 +1040,7 @@ void AtelierBridge::onUndoStackChanged()
     // O compositor editou a partitura: a proposta fica valendo (tira a cor).
     removeProposalColor(notation);
     setExplanation(m_explanation + tr("\n\n(A proposta foi aceita porque você editou a partitura.)"));
-    scheduleBackup(QStringLiteral("proposta aceita"));
+    backup()->requestBackup(QStringLiteral("proposta aceita"));
 }
 
 // ------------------------------------------------------------------ aprendizado (sugestão × versão final)
@@ -1212,21 +1196,10 @@ void AtelierBridge::watchProject()
     project::INotationProjectPtr old = m_watchedProject.lock();
     if (old) {
         old->saveComplited().disconnect(this);
-        old->needSave().notification.disconnect(this);
     }
     project::INotationProjectPtr project = globalContext()->currentProject();
     m_watchedProject = project;
-    if (project != old) {
-        m_backupDirty = false;   // outra obra: ainda não mudou nada desde que foi aberta
-    }
     if (project) {
-        // Mudanças que não passam pela pilha de desfazer também marcam a obra como "mudou desde o último backup".
-        project->needSave().notification.onNotify(this, [this]() {
-            project::INotationProjectPtr current = globalContext()->currentProject();
-            if (current && current->needSave().val) {
-                m_backupDirty = true;
-            }
-        });
         project->saveComplited().onReceive(this, [this](const muse::io::path_t&, project::SaveMode mode) {
             if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST") && qEnvironmentVariable("ATELIER_AUTOTEST_MODE") == QLatin1String("backup")) {
                 autotestLog(QStringLiteral("  [obra salva, aviso do MuseScore] modo=%1 (Save=%2 SaveAs=%3 AutoSave=%4)").arg(static_cast<int>(mode))
@@ -1242,155 +1215,364 @@ void AtelierBridge::watchProject()
     }
 }
 
-// ------------------------------------------------------------------ backup automático
-// A cada proposta aceita, a cada 10 minutos (se a obra mudou desde o último backup) e quando a janela ou a obra vai
-// fechar, a ponte pede um caminho ao cérebro (POST /v1/backup/prepare), grava a obra ali com `writeToDevice` e confirma
-// (POST /v1/backup/commit). `writeToDevice` não salva o arquivo do compositor: não muda o caminho da obra, nem se ela
-// está "modificada", nem a pilha de desfazer. Tudo é "dispara e esquece": erro vai para o registro (backup.log), nunca
-// para uma janela, e nada trava a edição (a gravação em si leva uma fração de segundo).
-//
-// "Ao fechar": com o programa já fechando (QCoreApplication::closingDown) não se faz nada. Os ganchos são anteriores ao
-// fechamento: o evento de fechar da janela (filtro de eventos, que não consome o evento) e as ações "file-close" e
-// "quit". O pedido ao cérebro é assíncrono e, se a obra estiver modificada, a pergunta "salvar antes de fechar?" mantém
-// o programa vivo (com o laço de eventos rodando) tempo de sobra para o backup terminar. Se a obra fechar antes da
-// resposta do cérebro, o backup é deixado de lado e anotado no registro.
-
-void AtelierBridge::backupNote(const QString& line)
-{
-    if (line == m_lastBackupNote) {
-        return;   // o mesmo aviso em fila (cérebro desligado, por exemplo) não enche o registro
-    }
-    m_lastBackupNote = line;
-    qWarning().noquote() << "[Atelier backup]" << line;
-
-    const QString dir = qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Atelier/logs");
-    QDir().mkpath(dir);
-    QFile file(dir + QStringLiteral("/backup.log"));
-    if (file.open(QIODevice::Append | QIODevice::Text)) {
-        file.write((QDateTime::currentDateTime().toString(Qt::ISODate) + QLatin1Char(' ') + line + QLatin1Char('\n')).toUtf8());
-    }
-    if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST") && qEnvironmentVariable("ATELIER_AUTOTEST_MODE") == QLatin1String("backup")) {
-        autotestLog(QStringLiteral("  [backup] ") + line);
-    }
-}
-
-void AtelierBridge::scheduleBackup(const QString& reason)
-{
-    // Adiado: nunca grava a obra no meio de uma edição ou de uma notificação.
-    QTimer::singleShot(0, this, [this, reason]() { backupNow(reason); });
-}
-
-void AtelierBridge::backupBeforeClosing()
-{
-    if (QCoreApplication::closingDown() || !m_backupDirty) {
-        return;
-    }
-    backupNow(QStringLiteral("ao fechar"));
-}
-
-bool AtelierBridge::eventFilter(QObject* watched, QEvent* event)
-{
-    const QEvent::Type type = event->type();
-    // Só a janela principal conta: fechar uma caixa de diálogo não é fechar a obra.
-    const bool mainWindowClosing = type == QEvent::Close && mainWindow() && watched == mainWindow()->qWindow();
-    if (mainWindowClosing || type == QEvent::Quit) {
-        backupBeforeClosing();
-    }
-    return false;   // só observa: o fechamento segue o caminho normal do MuseScore
-}
-
-void AtelierBridge::finishBackup(bool ok, const QString& text, const std::weak_ptr<project::INotationProject>& project)
-{
-    m_backupRunning = false;
-    if (ok) {
-        ++m_backupsDone;
-    } else if (project.lock() && project.lock() == globalContext()->currentProject()) {
-        m_backupDirty = true;   // a próxima volta do relógio tenta de novo (só se a obra ainda é a mesma: a marca não vaza para a próxima)
-    }
-    backupNote(text);
-
-    const QString queued = std::exchange(m_backupQueuedReason, QString());
-    if (!queued.isEmpty() && !QCoreApplication::closingDown()) {
-        scheduleBackup(queued);
-    }
-}
+// ------------------------------------------------------------------ backup
+// O backup automático é do serviço AtelierBackup (src/atelier/atelierbackup.{h,cpp}), criado pelo módulo: vive com o
+// programa, então continua com este painel fechado. A ponte só avisa quando uma proposta é aceita, pede "fazer backup
+// agora" e atualiza a lista da aba Backups quando um backup termina.
 
 void AtelierBridge::backupNow(const QString& reason)
 {
-    if (QCoreApplication::closingDown()) {
-        return;   // o programa está se desmontando: nada de rede nem de gravação
-    }
-    if (m_backupRunning) {
-        m_backupQueuedReason = reason;   // um pedido só fica na fila: o backup seguinte já leva tudo o que mudou
+    backup()->backupNow(reason);
+}
+
+void AtelierBridge::setApplying(bool applying)
+{
+    m_applying = applying;
+    backup()->setIgnoreChanges(applying);   // aplicar ou rejeitar uma proposta não conta como "a obra mudou" para o backup
+}
+
+void AtelierBridge::onBackupFinished()
+{
+    refreshBackups();
+    if (!m_backupBusy) {
         return;
     }
-    project::INotationProjectPtr project = globalContext()->currentProject();
-    notation::IMasterNotationPtr master = globalContext()->currentMasterNotation();
-    if (!project || !master || m_workId.isEmpty()) {
-        return;   // nenhuma obra aberta
+    m_backupBusy = false;
+    emit backupBusyChanged();
+    setBackupsStatus(backup()->backupsDone() > m_backupsBeforeManual ? tr("Backup feito.")
+                                                                      : backup()->lastFailure());
+}
+
+// ------------------------------------------------------------------ ideias, backups e pastas
+// Tudo fica no cérebro (pastas em /v1/config, ideias em /v1/ideas, backups em /v1/backup). O painel só mostra a lista,
+// pede as ações e traduz o "aviso" do cérebro para a faixa amarela do topo da aba.
+
+namespace {
+QString kindLabel(const QString& kind)
+{
+    if (kind == QLatin1String("melodia")) {
+        return QObject::tr("Melodia");
     }
-
-    QString title = master->notation()->workTitle().trimmed();
-    if (title.isEmpty()) {
-        title = project->displayName();
+    if (kind == QLatin1String("orquestracao")) {
+        return QObject::tr("Orquestração");
     }
-    const std::weak_ptr<project::INotationProject> weakProject = project;
-    m_backupRunning = true;
-    m_backupDirty = false;   // o que a obra tem agora entra neste backup; se falhar, volta a ficar marcada
+    if (kind == QLatin1String("harmonia")) {
+        return QObject::tr("Harmonia");
+    }
+    if (kind == QLatin1String("indicacao")) {
+        return QObject::tr("Indicação");
+    }
+    return QObject::tr("Ideia");
+}
 
-    callApi("POST", QStringLiteral("/v1/backup/prepare"), jsonOf({ { "work_id", m_workId }, { "title", title }, { "reason", reason } }),
-            [this, weakProject](int status, const QJsonDocument& json) {
-        const QString path = json.object().value(QStringLiteral("path")).toString();
-        if (status != 200 || path.isEmpty()) {
-            finishBackup(false, QStringLiteral("backup nao feito: ") + apiError(status, json), weakProject);
+QString mediaLabel(const QString& media)
+{
+    if (media == QLatin1String("audio")) {
+        return QObject::tr("Gravação");
+    }
+    if (media == QLatin1String("foto")) {
+        return QObject::tr("Foto");
+    }
+    return QObject::tr("Texto");
+}
+
+QString dayAndTime(const QString& iso)
+{
+    const QDateTime moment = QDateTime::fromString(iso, Qt::ISODate);
+    return moment.isValid() ? moment.toString(QStringLiteral("dd/MM/yyyy HH:mm")) : iso;
+}
+
+QString sizeText(qint64 bytes)
+{
+    if (bytes >= 1024 * 1024) {
+        return QString::number(bytes / (1024.0 * 1024.0), 'f', 1).replace(QLatin1Char('.'), QLatin1Char(',')) + QStringLiteral(" MB");
+    }
+    return QString::number(std::max<qint64>(1, bytes / 1024)) + QStringLiteral(" KB");
+}
+}
+
+void AtelierBridge::setIdeasStatus(const QString& text)
+{
+    if (m_ideasStatus != text) {
+        m_ideasStatus = text;
+        emit ideasStatusChanged();
+    }
+}
+
+void AtelierBridge::setBackupsStatus(const QString& text)
+{
+    if (m_backupsStatus != text) {
+        m_backupsStatus = text;
+        emit backupsStatusChanged();
+    }
+}
+
+void AtelierBridge::loadConfig()
+{
+    callApi("GET", QStringLiteral("/v1/config"), QJsonDocument(), [this](int status, const QJsonDocument& json) {
+        if (status != 200) {
             return;
         }
-        // A resposta pode demorar: confere de novo que a obra continua aberta e que o programa não está fechando.
-        project::INotationProjectPtr project = weakProject.lock();
-        if (QCoreApplication::closingDown() || !project || project != globalContext()->currentProject()) {
-            QFile::remove(path);
-            finishBackup(false, QStringLiteral("backup nao feito: a obra foi fechada antes da gravacao"), weakProject);
-            return;
+        const QString ideas = json.object().value(QStringLiteral("pasta_ideias")).toString();
+        const QString cloud = json.object().value(QStringLiteral("pasta_nuvem")).toString();
+        if (ideas != m_ideasFolder || cloud != m_cloudFolder) {
+            m_ideasFolder = ideas;
+            m_cloudFolder = cloud;
+            emit foldersChanged();
+            refreshIdeas();
         }
+    });
+}
 
-        bool written = false;
-        QString failure;
-        // ATELIER_AUTOTEST_SAVEROUTE (só para o teste): usa o caminho do `save` mesmo com a obra tendo caminho, porque o
-        // MuseScore não deixa uma obra aberta sem caminho (a obra nova usa o título como caminho) para exercitar esta via.
-        if (project->path().empty() || qEnvironmentVariableIsSet("ATELIER_AUTOTEST_SAVEROUTE")) {
-            // Obra nova, ainda sem arquivo: writeToDevice não serve (precisa do caminho da obra). `save` com um caminho
-            // explícito e o modo AutoSave (o mesmo que o salvamento automático do MuseScore usa para obras novas) grava
-            // só neste caminho: não chama markAsSaved (o caminho, o "modificada" e a pilha de desfazer ficam como estão),
-            // nem entra nos arquivos recentes, e o aviso de "obra salva" que a ponte ouve vem como AutoSave, que ela ignora.
-            // Barras normais: o nome do arquivo principal dentro do .mscz sai do último componente do caminho.
-            const muse::Ret ret = project->save(muse::io::path_t(QDir::fromNativeSeparators(path)), project::SaveMode::AutoSave, false);
-            written = ret.success();
-            failure = QString::fromStdString(ret.toString());
-        } else {
-            QFile file(path);
-            written = file.open(QIODevice::WriteOnly | QIODevice::Truncate);
-            failure = QStringLiteral("nao consegui abrir o arquivo do backup");
-            if (written) {
-                const muse::Ret ret = project->writeToDevice(&file);
-                written = ret.success() && file.flush() && file.error() == QFileDevice::NoError;
-                failure = ret.success() ? QStringLiteral("nao consegui gravar o arquivo do backup") : QString::fromStdString(ret.toString());
-                file.close();
-            }
-        }
-        if (!written) {
-            QFile::remove(path);
-            finishBackup(false, QStringLiteral("backup nao feito: ") + failure, weakProject);
-            return;
-        }
-
-        const QString name = QFileInfo(path).fileName();
-        callApi("POST", QStringLiteral("/v1/backup/commit"), jsonOf({ { "path", path } }), [this, name, weakProject](int status, const QJsonDocument& json) {
-            if (status == 200) {
-                finishBackup(true, QStringLiteral("backup feito: ") + name, weakProject);
+void AtelierBridge::putFolder(const QString& key, const QString& path)
+{
+    const bool ideas = key == QLatin1String("pasta_ideias");
+    QJsonObject body;
+    body.insert(key, path.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(QDir::toNativeSeparators(path)));
+    callApi("PUT", QStringLiteral("/v1/config"), jsonOf(body), [this, ideas](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            if (ideas) {
+                setIdeasStatus(apiError(status, json));
             } else {
-                finishBackup(false, QStringLiteral("backup nao confirmado: ") + apiError(status, json), weakProject);
+                setBackupsStatus(apiError(status, json));
             }
-        });
+            return;
+        }
+        m_ideasFolder = json.object().value(QStringLiteral("pasta_ideias")).toString();
+        m_cloudFolder = json.object().value(QStringLiteral("pasta_nuvem")).toString();
+        emit foldersChanged();
+        if (ideas) {
+            setIdeasStatus(m_ideasFolder.isEmpty() ? tr("Pasta de ideias tirada.") : tr("Pasta de ideias escolhida."));
+            refreshIdeas();
+        } else {
+            setBackupsStatus(m_cloudFolder.isEmpty() ? tr("Pasta na nuvem tirada. Os backups ficam só neste computador.")
+                                                     : tr("Pasta na nuvem escolhida. Os próximos backups também vão para ela."));
+            refreshBackups();
+        }
+    });
+}
+
+void AtelierBridge::setCloudFolder(const QString& path)
+{
+    putFolder(QStringLiteral("pasta_nuvem"), path.trimmed());
+}
+
+void AtelierBridge::setIdeasFolder(const QString& path)
+{
+    putFolder(QStringLiteral("pasta_ideias"), path.trimmed());
+}
+
+void AtelierBridge::chooseCloudFolder()
+{
+    const muse::io::path_t chosen = interactive()->selectDirectory(tr("Escolha a pasta na nuvem (OneDrive ou Google Drive)").toStdString(),
+                                                                   muse::io::path_t(m_cloudFolder));
+    if (!chosen.empty()) {
+        setCloudFolder(chosen.toQString());
+    }
+}
+
+void AtelierBridge::chooseIdeasFolder()
+{
+    const muse::io::path_t chosen = interactive()->selectDirectory(tr("Escolha a pasta de ideias").toStdString(),
+                                                                   muse::io::path_t(m_ideasFolder));
+    if (!chosen.empty()) {
+        setIdeasFolder(chosen.toQString());
+    }
+}
+
+void AtelierBridge::refreshIdeas()
+{
+    const QString work = m_workId;
+    const QString path = work.isEmpty() ? QStringLiteral("/v1/ideas") : QStringLiteral("/v1/ideas?work=") + encoded(work);
+    callApi("GET", path, QJsonDocument(), [this, work](int status, const QJsonDocument& json) {
+        if (work != m_workId) {
+            return;   // trocou de obra enquanto o cérebro respondia
+        }
+        QString notice;
+        QVariantList list;
+        if (status != 200) {
+            notice = apiError(status, json);
+        } else {
+            notice = json.object().value(QStringLiteral("aviso")).toString();
+            for (const QJsonValue& value : json.object().value(QStringLiteral("ideias")).toArray()) {
+                const QJsonObject i = value.toObject();
+                const QString text = i.value(QStringLiteral("text")).toString();
+                list.append(QVariantMap { { "id", i.value(QStringLiteral("id")).toString() },
+                                          { "kind", i.value(QStringLiteral("kind")).toString() },
+                                          { "kindLabel", kindLabel(i.value(QStringLiteral("kind")).toString()) },
+                                          { "media", i.value(QStringLiteral("media")).toString() },
+                                          { "mediaLabel", mediaLabel(i.value(QStringLiteral("media")).toString()) },
+                                          { "title", i.value(QStringLiteral("title")).toString() },
+                                          { "text", text },
+                                          { "file", i.value(QStringLiteral("file")).toString() },
+                                          { "path", i.value(QStringLiteral("path")).toString() },
+                                          { "created", dayAndTime(i.value(QStringLiteral("created")).toString()) } });
+            }
+        }
+        if (notice != m_ideasNotice) {
+            m_ideasNotice = notice;
+            emit ideasNoticeChanged();
+        }
+        if (list != m_ideas) {
+            m_ideas = list;
+            emit ideasChanged();
+        }
+    });
+}
+
+void AtelierBridge::createIdea(const QString& text)
+{
+    const QString idea = text.trimmed();
+    if (idea.isEmpty()) {
+        setIdeasStatus(tr("Escreva a ideia antes de guardar."));
+        return;
+    }
+    QJsonObject body { { "text", idea } };
+    if (!m_workId.isEmpty()) {
+        body.insert(QStringLiteral("work_id"), m_workId);
+    }
+    callApi("POST", QStringLiteral("/v1/ideas"), jsonOf(body), [this](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            setIdeasStatus(apiError(status, json));   // o texto fica na caixa: nada se perde
+            return;
+        }
+        setIdeasStatus(tr("Ideia guardada na pasta de ideias."));
+        emit ideaCreated();
+        refreshIdeas();
+    });
+}
+
+void AtelierBridge::archiveIdea(const QString& id)
+{
+    callApi("POST", QStringLiteral("/v1/ideas/") + encoded(id) + QStringLiteral("/archive"), QJsonDocument(),
+            [this](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            setIdeasStatus(apiError(status, json));
+            return;
+        }
+        setIdeasStatus(tr("Ideia arquivada. O arquivo continua na pasta."));
+        refreshIdeas();
+    });
+}
+
+void AtelierBridge::sendIdeaToChat(const QString& id)
+{
+    for (const QVariant& v : m_ideas) {
+        const QVariantMap idea = v.toMap();
+        if (idea.value(QStringLiteral("id")).toString() != id) {
+            continue;
+        }
+        const QString text = idea.value(QStringLiteral("text")).toString().trimmed();
+        if (text.isEmpty()) {
+            setIdeasStatus(tr("Só ideias de texto podem ir para o chat."));
+            return;
+        }
+        setCommand(text);
+        setIdeasStatus(tr("Ideia colocada na caixa de pedido do Chat."));
+        emit ideaSentToChat();
+        return;
+    }
+}
+
+void AtelierBridge::refreshBackups()
+{
+    const QString work = m_workId;
+    if (work.isEmpty()) {
+        if (!m_backups.isEmpty()) {
+            m_backups.clear();
+            emit backupsChanged();
+        }
+        return;
+    }
+    callApi("GET", QStringLiteral("/v1/backup?work=") + encoded(work), QJsonDocument(), [this, work](int status, const QJsonDocument& json) {
+        if (work != m_workId) {
+            return;
+        }
+        QString notice;
+        QVariantList list;
+        if (status != 200) {
+            notice = apiError(status, json);
+        } else {
+            notice = json.object().value(QStringLiteral("mensagem")).toString();
+            for (const QJsonValue& value : json.object().value(QStringLiteral("copias")).toArray()) {
+                const QJsonObject c = value.toObject();
+                list.append(QVariantMap { { "id", c.value(QStringLiteral("id")).toString() },
+                                          { "title", c.value(QStringLiteral("title")).toString() },
+                                          { "reason", c.value(QStringLiteral("reason")).toString() },
+                                          { "created", dayAndTime(c.value(QStringLiteral("created")).toString()) },
+                                          { "size", sizeText(static_cast<qint64>(c.value(QStringLiteral("size")).toDouble())) },
+                                          { "file", c.value(QStringLiteral("file")).toString() } });
+            }
+        }
+        if (notice != m_backupsNotice) {
+            m_backupsNotice = notice;
+            emit backupsNoticeChanged();
+        }
+        if (list != m_backups) {
+            m_backups = list;
+            emit backupsChanged();
+        }
+    });
+}
+
+void AtelierBridge::backupFromPanel()
+{
+    if (m_workId.isEmpty()) {
+        setBackupsStatus(tr("Abra uma partitura primeiro."));
+        return;
+    }
+    if (m_backupBusy) {
+        return;
+    }
+    m_backupBusy = true;
+    emit backupBusyChanged();
+    m_backupsBeforeManual = backup()->backupsDone();
+    setBackupsStatus(tr("Fazendo o backup..."));
+    backup()->backupNow(tr("a pedido do compositor"));
+}
+
+//! Onde a cópia restaurada é criada: ao lado do arquivo da obra (se ele existe) ou, sem arquivo, em Documentos/Atelier.
+//! É sempre um arquivo novo: a obra original nunca é sobrescrita.
+QString AtelierBridge::restoreDirectory() const
+{
+    project::INotationProjectPtr project = globalContext()->currentProject();
+    if (project && !project->path().empty() && !project->isNewlyCreated()) {
+        const QFileInfo file(project->path().toQString());
+        if (file.isAbsolute() && QDir(file.absolutePath()).exists()) {
+            return file.absolutePath();
+        }
+    }
+    const QString fallback = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/Atelier/Restauradas");
+    return QDir().mkpath(fallback) ? fallback : QString();
+}
+
+void AtelierBridge::restoreBackup(const QString& id)
+{
+    const QString dir = restoreDirectory();
+    if (dir.isEmpty()) {
+        setBackupsStatus(tr("Não achei uma pasta onde guardar a cópia restaurada."));
+        return;
+    }
+    setBackupsStatus(tr("Restaurando..."));
+    callApi("POST", QStringLiteral("/v1/backup/restore"), jsonOf({ { "id", id }, { "dest_dir", QDir::toNativeSeparators(dir) } }),
+            [this](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            setBackupsStatus(apiError(status, json));
+            return;
+        }
+        const QString path = QDir::fromNativeSeparators(json.object().value(QStringLiteral("path")).toString());
+        const QString name = QFileInfo(path).fileName();
+        m_restoredPath = path;
+        if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST") && qEnvironmentVariable("ATELIER_AUTOTEST_MODE") == QLatin1String("abas")) {
+            qputenv("ATELIER_AUTOTEST_MODE", "abasverify");   // a outra janela herda o ambiente: só confere a cópia e não repete o teste
+        }
+        // O caminho normal do MuseScore para abrir um arquivo: com uma obra aberta, ele abre numa janela nova.
+        const muse::Ret ret = projectFiles()->openProject(project::ProjectFile(muse::io::path_t(path)));
+        if (!ret) {
+            setBackupsStatus(tr("A cópia restaurada foi criada (%1), mas não consegui abri-la. Abra-a pelo menu Arquivo.").arg(name));
+            return;
+        }
+        setBackupsStatus(tr("Cópia restaurada aberta em outra janela: %1. A sua obra não foi mexida.").arg(name));
     });
 }
 
@@ -1432,20 +1614,10 @@ QString AtelierBridge::apiError(int status, const QJsonDocument& json)
 
 void AtelierBridge::updateWork()
 {
-    QString id;
+    // A identidade da obra mora dentro do arquivo (etiqueta da partitura): sobrevive a renomear e mover.
+    // Quem cria o id, se a obra ainda não tem, é o serviço de backup (que vive com o programa).
     bool created = false;
-
-    notation::IMasterNotationPtr master = globalContext()->currentMasterNotation();
-    MasterScore* masterScore = master ? master->masterScore() : nullptr;
-    if (masterScore) {
-        // A identidade da obra mora dentro do arquivo (etiqueta da partitura): sobrevive a renomear e mover.
-        id = masterScore->metaTag(WORK_ID_TAG).toQString();
-        if (id.isEmpty()) {
-            id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            masterScore->setMetaTag(WORK_ID_TAG, muse::String::fromQString(id));
-            created = true;
-        }
-    }
+    const QString id = backup()->ensureWorkId(&created);
 
     updateWorkSaved();
     if (id == m_workId) {
@@ -1461,6 +1633,8 @@ void AtelierBridge::updateWork()
     emit messagesChanged();
     emit decisionsChanged();
     reloadNotebook();
+    refreshIdeas();
+    refreshBackups();
 }
 
 void AtelierBridge::updateWorkSaved()
@@ -1491,6 +1665,7 @@ void AtelierBridge::noteNotebookWrite()
         return;
     }
     m_workIdUnpersisted = false;
+    backup()->workIdPersisted(m_workId);
     project::INotationProjectPtr project = globalContext()->currentProject();
     if (project) {
         project->markAsUnsaved();
@@ -2221,6 +2396,7 @@ void AtelierBridge::autotestBackupStep(const INotationPtr& notation)
         if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST_HIDEPANEL")) {
             // Esconde o painel do Atelier (View > Atelier): a ponte, o relógio e o gancho de fechar têm de continuar vivos.
             autotestLog(QStringLiteral("B0 painel antes: visivel=") + yesNo(parent() && parent()->property("visible").toBool()));
+            backup()->autotestWithoutPanel();   // o serviço assume o roteiro: a ponte some junto com o painel
             dispatcher()->dispatch("toggle-atelier-panel");
         }
         // Título com acento, barra e aspas: o nome do arquivo do backup tem de ser válido no Windows.
@@ -2241,15 +2417,15 @@ void AtelierBridge::autotestBackupStep(const INotationPtr& notation)
     case 2:
         autotestLog(QStringLiteral("B1 proposta aplicada: ") + state() + QStringLiteral(" ") + autotestSnapshot());
         stateBefore = state();
-        backupsBaseline = m_backupsDone;
+        backupsBaseline = backup()->backupsDone();
         acceptProposal();   // dispara o backup "proposta aceita"
         stateBefore = state();   // o aceitar tira a cor e não mexe na pilha de desfazer: este é o estado a comparar
         break;
     case 3:
-        if (waitFor(m_backupsDone > backupsBaseline && !m_backupRunning, 20)) {
+        if (waitFor(backup()->backupsDone() > backupsBaseline && !backup()->backupRunning(), 20)) {
             return;
         }
-        autotestLog(QStringLiteral("B2 apos aceitar:     ") + state() + QStringLiteral(" backupsFeitos=") + QString::number(m_backupsDone - backupsBaseline));
+        autotestLog(QStringLiteral("B2 apos aceitar:     ") + state() + QStringLiteral(" backupsFeitos=") + QString::number(backup()->backupsDone() - backupsBaseline));
         autotestLog(QStringLiteral("  estado igual ao de antes do backup: ") + yesNo(state() == stateBefore) + QStringLiteral(" (antes: ") + stateBefore + QStringLiteral(")"));
         listBackups(QStringLiteral("  lista: "));
         break;
@@ -2257,13 +2433,13 @@ void AtelierBridge::autotestBackupStep(const INotationPtr& notation)
         if (waitFor(false, 6)) {   // deixa o relógio assentar (uma volta pode ainda levar alterações de cor)
             return;
         }
-        backupsBaseline = m_backupsDone;
+        backupsBaseline = backup()->backupsDone();
         break;
     case 5:
         if (waitFor(false, 9)) {   // ~6 s sem mexer na obra: o relógio de 3 s não pode fazer outro backup
             return;
         }
-        autotestLog(QStringLiteral("B3 sem mudanca:      backups novos=") + QString::number(m_backupsDone - backupsBaseline) + QStringLiteral(" (esperado 0)") );
+        autotestLog(QStringLiteral("B3 sem mudanca:      backups novos=") + QString::number(backup()->backupsDone() - backupsBaseline) + QStringLiteral(" (esperado 0)") );
         {
             Score* score = notation->elements()->msScore();
             std::vector<Note*> notes = notesOf(score->firstSegment(SegmentType::ChordRest), 0, score->nstaves() * VOICES);
@@ -2274,14 +2450,176 @@ void AtelierBridge::autotestBackupStep(const INotationPtr& notation)
         }
         break;
     case 6:
-        if (waitFor(m_backupsDone > backupsBaseline && !m_backupRunning, 20)) {
+        if (waitFor(backup()->backupsDone() > backupsBaseline && !backup()->backupRunning(), 20)) {
             return;
         }
-        autotestLog(QStringLiteral("B4 apos editar:      backups novos=") + QString::number(m_backupsDone - backupsBaseline) + QStringLiteral(" (esperado 1) ") + state());
+        autotestLog(QStringLiteral("B4 apos editar:      backups novos=") + QString::number(backup()->backupsDone() - backupsBaseline) + QStringLiteral(" (esperado 1) ") + state());
         listBackups(QStringLiteral("  lista: "));
         break;
     case 7:
         if (waitFor(false, 3)) {
+            return;
+        }
+        finish();
+        break;
+    default: m_autotestTimer.stop(); break;
+    }
+}
+
+//! Modo "abas" (use com um cérebro de mentira, porta própria e ATELIER_DADOS de teste; ver fork/LEIA-ME.md).
+//! Faz o que o compositor faz nas abas Ideias e Backups: escolhe as pastas (ATELIER_AUTOTEST_IDEIAS, e opcionalmente
+//! ATELIER_AUTOTEST_NUVEM), lista as ideias da pasta, cria uma ideia de texto, manda-a ao chat, arquiva, faz um backup,
+//! edita a obra e restaura o backup. A cópia restaurada abre em outra janela (o caminho normal do MuseScore); essa janela
+//! herda o ambiente e roda o modo "abasverify", que só registra o id da obra e o resumo das notas.
+//! Quem roda compara o resumo do passo A5 (obra no momento do backup) com o V1 (cópia restaurada), confere que o arquivo
+//! da obra não mudou (A7) e olha o que o cérebro guardou.
+void AtelierBridge::autotestAbasStep(const INotationPtr& notation)
+{
+    // O modo fica guardado na primeira volta: o passo "restaurar" troca a variável para a outra janela herdar "abasverify".
+    static const QString mode = qEnvironmentVariable("ATELIER_AUTOTEST_MODE");
+    const auto yesNo = [](bool value) { return value ? QStringLiteral("sim") : QStringLiteral("nao"); };
+    const auto finish = [this]() {
+        autotestLog(QStringLiteral("=== teste automatico terminou ==="));
+        m_autotestTimer.stop();
+        if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST_QUIT")) {
+            QCoreApplication::quit();
+        }
+    };
+    static int waited = 0;
+    const auto waitFor = [this](bool done, int maxTicks) {
+        if (!done && ++waited < maxTicks) {
+            --m_autotestStep;
+            return true;
+        }
+        waited = 0;
+        return false;
+    };
+    const auto ideasText = [this]() {
+        QStringList items;
+        for (const QVariant& v : m_ideas) {
+            const QVariantMap i = v.toMap();
+            items.append(i.value("media").toString() + QStringLiteral(":") + i.value("kind").toString() + QStringLiteral(":") + i.value("title").toString());
+        }
+        return QStringLiteral("[") + items.join(QStringLiteral("; ")) + QStringLiteral("]");
+    };
+    const QString savePath = qEnvironmentVariable("ATELIER_AUTOTEST_SAVE");
+    static QString createdId;
+    static QString createdPath;
+    static QString snapshotAtBackup;
+    static QString originalBefore;
+    static int ideasBaseline = 0;
+    const auto fileInfo = [&savePath]() {
+        const QFileInfo f(savePath);
+        return QString::number(f.size()) + QLatin1Char('/') + QString::number(f.lastModified().toMSecsSinceEpoch());
+    };
+
+    if (mode == QLatin1String("abasverify")) {
+        autotestLog(QStringLiteral("V1 restaurada aberta: workId=") + m_workId + QStringLiteral(" ") + autotestSnapshot());
+        finish();
+        return;
+    }
+
+    if (m_busy && ++m_autotestWaitTicks < 600) {
+        return;
+    }
+    m_autotestWaitTicks = 0;
+
+    switch (m_autotestStep++) {
+    case 0: {
+        // Título com acento, barra e aspas: o nome do arquivo do backup tem de ser válido no Windows.
+        if (MasterScore* masterScore = globalContext()->currentMasterNotation() ? globalContext()->currentMasterNotation()->masterScore() : nullptr) {
+            masterScore->setMetaTag(u"workTitle", u"Sinfonia nº 1 / Ária: \"teste\"");
+        }
+        project::INotationProjectPtr project = globalContext()->currentProject();
+        if (!savePath.isEmpty() && project) {
+            const muse::Ret ret = project->save(muse::io::path_t(savePath), project::SaveMode::SaveAs, false);
+            updateWorkSaved();
+            autotestLog(QStringLiteral("A0 obra salva:       ") + savePath + QStringLiteral(" ok=") + yesNo(ret.success()));
+        }
+        autotestLog(QStringLiteral("A0 inicio:           workId=") + m_workId + QStringLiteral(" ") + autotestSnapshot());
+        setIdeasFolder(qEnvironmentVariable("ATELIER_AUTOTEST_IDEIAS"));
+        if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST_NUVEM")) {
+            setCloudFolder(qEnvironmentVariable("ATELIER_AUTOTEST_NUVEM"));
+        }
+    } break;
+    case 1:
+        if (waitFor(!m_ideasFolder.isEmpty() && (m_cloudFolder.isEmpty() == !qEnvironmentVariableIsSet("ATELIER_AUTOTEST_NUVEM")), 20)) {
+            return;
+        }
+        autotestLog(QStringLiteral("A0 pastas:           ideias=") + m_ideasFolder + QStringLiteral(" nuvem=") + m_cloudFolder);
+        refreshIdeas();
+        break;
+    case 2:
+        if (waitFor(!m_ideas.isEmpty() || !m_ideasNotice.isEmpty(), 20)) {
+            return;
+        }
+        ideasBaseline = static_cast<int>(m_ideas.size());
+        autotestLog(QStringLiteral("A1 ideias da pasta:  total=") + QString::number(ideasBaseline) + QStringLiteral(" ") + ideasText()
+                    + QStringLiteral(" aviso=[") + m_ideasNotice + QStringLiteral("]"));
+        createIdea(QStringLiteral("Tema em ré menor para as trompas, entrada no compasso 5"));
+        break;
+    case 3: {
+        if (waitFor(static_cast<int>(m_ideas.size()) > ideasBaseline, 20)) {
+            return;
+        }
+        for (const QVariant& v : m_ideas) {
+            const QVariantMap i = v.toMap();
+            if (i.value("title").toString().startsWith(QStringLiteral("Tema em"))) {
+                createdId = i.value("id").toString();
+                createdPath = i.value("path").toString();
+            }
+        }
+        autotestLog(QStringLiteral("A2 ideia criada:     total=") + QString::number(m_ideas.size()) + QStringLiteral(" ") + ideasText()
+                    + QStringLiteral(" arquivoExiste=") + yesNo(QFileInfo::exists(createdPath)) + QStringLiteral(" status=[") + m_ideasStatus + QStringLiteral("]"));
+        sendIdeaToChat(createdId);
+    } break;
+    case 4:
+        autotestLog(QStringLiteral("A3 mandar ao chat:   caixaDePedido=[") + m_command + QStringLiteral("]"));
+        archiveIdea(createdId);
+        break;
+    case 5:
+        if (waitFor(static_cast<int>(m_ideas.size()) == ideasBaseline, 20)) {
+            return;
+        }
+        autotestLog(QStringLiteral("A4 arquivada:        total=") + QString::number(m_ideas.size()) + QStringLiteral(" (esperado ") + QString::number(ideasBaseline)
+                    + QStringLiteral(") arquivoAindaExiste=") + yesNo(QFileInfo::exists(createdPath)) + QStringLiteral(" ") + ideasText());
+        originalBefore = fileInfo();
+        snapshotAtBackup = autotestSnapshot();
+        backupFromPanel();
+        break;
+    case 6: {
+        if (waitFor(!m_backups.isEmpty() && !m_backupBusy, 25)) {
+            return;
+        }
+        const QVariantMap first = m_backups.isEmpty() ? QVariantMap() : m_backups.first().toMap();
+        autotestLog(QStringLiteral("A5 backup:           copias=") + QString::number(m_backups.size()) + QStringLiteral(" motivo=[") + first.value("reason").toString()
+                    + QStringLiteral("] tamanho=") + first.value("size").toString() + QStringLiteral(" status=[") + m_backupsStatus
+                    + QStringLiteral("] avisoNuvem=[") + m_backupsNotice + QStringLiteral("]"));
+        autotestLog(QStringLiteral("  obra no backup:    ") + snapshotAtBackup);
+        // A obra muda depois do backup: a cópia restaurada tem de ter o estado do backup, não o de agora.
+        Score* score = notation->elements()->msScore();
+        std::vector<Note*> notes = notesOf(score->firstSegment(SegmentType::ChordRest), 0, score->nstaves() * VOICES);
+        if (!notes.empty()) {
+            notation->interaction()->select({ notes.front() });
+            notation->interaction()->movePitch(MoveDirection::Up, PitchMode::CHROMATIC);
+        }
+    } break;
+    case 7:
+        autotestLog(QStringLiteral("A6 obra editada:     ") + autotestSnapshot());
+        restoreBackup(m_backups.isEmpty() ? QString() : m_backups.first().toMap().value("id").toString());
+        break;
+    case 8:
+        if (waitFor(!m_restoredPath.isEmpty() && m_backupsStatus.contains(QStringLiteral("aberta em outra janela")), 20)) {
+            return;
+        }
+        autotestLog(QStringLiteral("A7 restaurada:       arquivo=") + m_restoredPath + QStringLiteral(" existe=") + yesNo(QFileInfo::exists(m_restoredPath))
+                    + QStringLiteral(" mesmaPasta=") + yesNo(QFileInfo(m_restoredPath).absolutePath() == QFileInfo(savePath).absolutePath()));
+        autotestLog(QStringLiteral("  status=[") + m_backupsStatus + QStringLiteral("]"));
+        autotestLog(QStringLiteral("  arquivo da obra antes/depois: ") + originalBefore + QStringLiteral(" / ") + fileInfo() + QStringLiteral(" intacto=")
+                    + yesNo(originalBefore == fileInfo()));
+        break;
+    case 9:
+        if (waitFor(false, 40)) {   // ~28 s para a outra janela abrir e registrar o V1 (o script confere o log)
             return;
         }
         finish();
@@ -2305,6 +2643,10 @@ void AtelierBridge::autotestStep()
     }
     if (mode == QLatin1String("backup") || mode == QLatin1String("backupverify")) {
         autotestBackupStep(notation);
+        return;
+    }
+    if (mode == QLatin1String("abas") || mode == QLatin1String("abasverify")) {
+        autotestAbasStep(notation);
         return;
     }
     if (mode == QLatin1String("learning")) {
@@ -2456,10 +2798,10 @@ void AtelierBridge::autotestStep()
             autotestLog(QStringLiteral("O5 apos 1 Ctrl+Z:    ") + order() + autotestSnapshot());
             // Pautas postas à mão fora de ordem: uma proposta que não cria pautas não pode reordenar.
             QString addError;
-            m_applying = true;
+            setApplying(true);
             addPart(notation, QStringLiteral("violin"), addError);
             addPart(notation, QStringLiteral("flute"), addError);
-            m_applying = false;
+            setApplying(false);
             autotestLog(QStringLiteral("O6 pautas a mao:     ") + order() + autotestSnapshot() + addError);
             autotestSelect(notation);
         } break;
@@ -2716,9 +3058,9 @@ void AtelierBridge::autotestStep()
         autotestLog(QStringLiteral("5 apos 1 Ctrl+Z:     ") + autotestSnapshot());
         if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST_ADDPART")) {
             QString addError;
-            m_applying = true;
+            setApplying(true);
             Part* added = addPart(notation, qEnvironmentVariable("ATELIER_AUTOTEST_ADDPART"), addError);
-            m_applying = false;
+            setApplying(false);
             autotestLog(QStringLiteral("6 apos criar pauta:  ") + autotestSnapshot()
                         + (added ? QString() : QStringLiteral(" ERRO: ") + addError));
             notation->interaction()->undo();
