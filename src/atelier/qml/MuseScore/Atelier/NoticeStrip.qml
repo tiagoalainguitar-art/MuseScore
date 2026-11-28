@@ -14,6 +14,7 @@ Rectangle {
     id: root
 
     property string text: ""
+    property int lines: 6   // linhas visíveis no máximo
 
     Layout.fillWidth: true
     Layout.preferredHeight: visible ? label.implicitHeight + 16 : 0
@@ -38,6 +39,6 @@ Rectangle {
         color: "#4D3B00"
         horizontalAlignment: Text.AlignLeft
         wrapMode: Text.Wrap
-        maximumLineCount: 6
+        maximumLineCount: root.lines
     }
 }

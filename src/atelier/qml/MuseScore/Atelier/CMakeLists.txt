@@ -13,6 +13,8 @@ qt_add_qml_module(atelier_qml
         atelierbridge_ferramentas.cpp
         atelierbridge_celular.cpp
         atelierbridge_testes.cpp
+        atelierbridge_onda.cpp
+        atelierbridge_onda_testes.cpp
         atelierutil.h
     QML_FILES
         AtelierPanel.qml
@@ -38,6 +40,11 @@ qt_add_qml_module(atelier_qml
         LibraryView.qml
         VoiceView.qml
         ReaperView.qml
+        MicButton.qml
+        DictationBar.qml
+        GuideImport.qml
+        BigBandView.qml
+        BigBandBox.qml
     IMPORTS
         TARGET muse_ui_qml
         TARGET muse_uicomponents_qml

@@ -20,6 +20,15 @@ Item {
     property NavigationPanel navigationPanel: null
     property int navigationRowStart: 10
 
+    readonly property alias dictation: dictationBar   // só para o teste da tela
+
+    // O ditado pode ter sido baixado em outra janela: confere ao abrir a Conversa.
+    onVisibleChanged: {
+        if (visible && root.bridge) {
+            root.bridge.refreshDictation()
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 8
@@ -172,6 +181,20 @@ Item {
 
             onTextChanged: function(newTextValue) {
                 root.bridge.command = newTextValue
+            }
+        }
+
+        // Ditado: o texto de uma gravação entra na caixa (sem enviar); sem o modelo, o botão para baixá-lo
+        DictationBar {
+            id: dictationBar
+
+            bridge: root.bridge
+            navigationPanel: root.navigationPanel
+            navigationRowStart: root.navigationRowStart + 3
+
+            onTranscribed: function(text) {
+                const current = root.bridge.command.trim()
+                root.bridge.command = current === "" ? text : current + " " + text
             }
         }
 

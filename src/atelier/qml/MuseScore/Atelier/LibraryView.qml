@@ -38,6 +38,10 @@ Item {
     property string guideName: ""
     property string guideText: ""
     property bool guideOpen: false
+    property string confirmGenerate: ""     // o assunto importado do chat que o compositor mandou gerar (pede confirmação)
+    property string restoreTopic: ""        // "Voltar à versão anterior": o assunto
+    property var restoreVersion: null       // ... e a versão mais nova guardada
+    readonly property alias guideImport: guideImport   // só para o teste da tela
 
     // Regras
     property var rules: []
@@ -89,6 +93,26 @@ Item {
             list.push({ text: root.guides[i].nome, value: root.guides[i].id })
         }
         return list
+    }
+
+    // O guia veio (todo ou em parte) do chat: gerar de novo troca as regras importadas.
+    function imported(guide) {
+        return guide.existe && guide.origem !== null && guide.origem !== undefined && guide.origem !== "gerado"
+    }
+
+    function generateGuide(guide, confirmed) {
+        if (root.imported(guide) && !confirmed) {
+            root.confirmGenerate = guide.id
+            return
+        }
+        root.confirmGenerate = ""
+        root.jobSummary = ""
+        root.bridge.startJob("/v1/library/guide/generate", confirmed ? { "assuntos": [guide.id], "substituir_importado": true } : { "assuntos": [guide.id] })
+    }
+
+    function originText(origin) {
+        return origin === "importado do chat" ? qsTrc("atelier", "importado do chat")
+                                              : (origin === "gerado + importado do chat" ? qsTrc("atelier", "gerado + importado do chat") : origin)
     }
 
     function sourceKind(kind) {
@@ -180,6 +204,19 @@ Item {
                     root.guideText = data.texto
                     root.guideOpen = true
                 }
+            } else if (key === "guideVersions") {
+                root.notice = ok ? "" : message
+                root.restoreVersion = ok && data.versoes.length > 0 ? data.versoes[0] : null
+                if (ok && data.versoes.length === 0) {
+                    root.restoreTopic = ""
+                    root.notice = qsTrc("atelier", "Não há versão anterior guardada deste guia.")
+                }
+            } else if (key === "guideRestore") {
+                root.notice = ok ? "" : message
+                root.info = ok ? data.mensagem : ""
+                root.restoreTopic = ""
+                root.restoreVersion = null
+                root.bridge.callTool("guide", "GET", "/v1/library/guide", {}, {})
             } else if (key === "guideSave" || key === "guideDelete") {
                 root.notice = ok ? "" : message
                 if (ok) {
@@ -474,6 +511,21 @@ Item {
                     maximumLineCount: 10
                 }
 
+                SeparatorLine {
+                    Layout.fillWidth: true
+                }
+
+                GuideImport {
+                    id: guideImport
+
+                    bridge: root.bridge
+                    navigationPanel: root.navigationPanel
+                    navigationRowStart: root.navigationRowStart + 200
+                    guides: root.guides
+
+                    onImported: root.bridge.callTool("guide", "GET", "/v1/library/guide", {}, {})
+                }
+
                 Repeater {
                     model: root.guides
 
@@ -497,7 +549,8 @@ Item {
 
                         Lbl {
                             text: guide.modelData.existe
-                                  ? qsTrc("atelier", "%1 regras").arg(guide.modelData.regras) + (guide.modelData.editado ? qsTrc("atelier", " · editado por você") : "")
+                                  ? qsTrc("atelier", "%1 regras").arg(guide.modelData.regras) + (root.imported(guide.modelData) ? " · " + root.originText(guide.modelData.origem) : "")
+                                    + (guide.modelData.editado ? qsTrc("atelier", " · editado por você") : "")
                                     + (guide.modelData.desatualizado ? qsTrc("atelier", " · os livros mudaram") : "")
                                   : qsTrc("atelier", "Ainda não gerado.")
                             dim: true
@@ -514,10 +567,7 @@ Item {
                                 accessible.name: qsTrc("atelier", "Gerar o guia de %1").arg(guide.modelData.nome)
                                 view: root
                                 nav: 31 + guide.index * 2
-                                onClicked: {
-                                    root.jobSummary = ""
-                                    root.bridge.startJob("/v1/library/guide/generate", { "assuntos": [guide.modelData.id] })
-                                }
+                                onClicked: root.generateGuide(guide.modelData, false)
                             }
 
                             Btn {
@@ -527,6 +577,80 @@ Item {
                                 view: root
                                 nav: 32 + guide.index * 2
                                 onClicked: root.call("guideRead", "GET", "/v1/library/guide/" + encodeURIComponent(guide.modelData.id), {}, {})
+                            }
+
+                            Btn {
+                                visible: guide.modelData.existe
+                                text: qsTrc("atelier", "Voltar à versão anterior")
+                                accessible.name: qsTrc("atelier", "Voltar à versão anterior do guia de %1").arg(guide.modelData.nome)
+                                view: root
+                                nav: 150 + guide.index
+                                onClicked: {
+                                    root.restoreTopic = guide.modelData.id
+                                    root.restoreVersion = null
+                                    root.call("guideVersions", "GET", "/v1/guides/versions/" + encodeURIComponent(guide.modelData.id), {}, {})
+                                }
+                            }
+                        }
+
+                        // Gerar de novo um guia que veio do chat: confirma antes (a versão de agora fica guardada numa cópia)
+                        Lbl {
+                            visible: root.confirmGenerate === guide.modelData.id
+                            text: qsTrc("atelier", "Este guia veio do chat. Gerar de novo troca as regras importadas pelas dos seus livros indexados (a versão de agora fica guardada). Gerar mesmo assim?")
+                            bold: true
+                            maximumLineCount: 6
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            visible: root.confirmGenerate === guide.modelData.id
+                            spacing: 6
+
+                            Btn {
+                                text: qsTrc("atelier", "Gerar mesmo assim")
+                                accentButton: true
+                                enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
+                                view: root
+                                nav: 170 + guide.index
+                                onClicked: root.generateGuide(guide.modelData, true)
+                            }
+
+                            Btn {
+                                text: qsTrc("atelier", "Não")
+                                view: root
+                                nav: 170 + guide.index
+                                onClicked: root.confirmGenerate = ""
+                            }
+                        }
+
+                        Lbl {
+                            visible: root.restoreTopic === guide.modelData.id && root.restoreVersion !== null
+                            text: root.restoreVersion ? qsTrc("atelier", "Voltar à versão de %1 (%2 regras)? A de agora fica guardada.").arg(String(root.restoreVersion.em).replace("T", " ").substring(0, 16)).arg(root.restoreVersion.regras) : ""
+                            bold: true
+                            maximumLineCount: 4
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            visible: root.restoreTopic === guide.modelData.id && root.restoreVersion !== null
+                            spacing: 6
+
+                            Btn {
+                                text: qsTrc("atelier", "Voltar")
+                                accentButton: true
+                                view: root
+                                nav: 190 + guide.index
+                                onClicked: root.call("guideRestore", "POST", "/v1/guides/restore/" + encodeURIComponent(guide.modelData.id), { "arquivo": root.restoreVersion.arquivo }, {})
+                            }
+
+                            Btn {
+                                text: qsTrc("atelier", "Não")
+                                view: root
+                                nav: 190 + guide.index
+                                onClicked: {
+                                    root.restoreTopic = ""
+                                    root.restoreVersion = null
+                                }
                             }
                         }
                     }

@@ -89,6 +89,7 @@ AtelierBridge::AtelierBridge(QObject* parent)
         emit toolSecondsChanged();
     });
     connect(&m_jobTimer, &QTimer::timeout, this, &AtelierBridge::pollLibraryJob);
+    connect(&m_dictationTimer, &QTimer::timeout, this, &AtelierBridge::pollDictation);
 
     loadStoredFormation();
     // currentMasterNotationChanged() e currentProjectChanged() são a mesma notificação: uma assinatura só.
@@ -126,6 +127,7 @@ AtelierBridge::~AtelierBridge()
     m_toolTimer.stop();
     m_selectionTimer.stop();
     m_jobTimer.stop();
+    m_dictationTimer.stop();
     m_autotestTimer.stop();
     for (QNetworkReply* reply : { m_proposalReply.data(), m_toolReply.data() }) {
         if (reply) {
@@ -183,6 +185,7 @@ void AtelierBridge::setConnected(bool connected, const QString& model)
         loadConfig();
         refreshIdeas();
         refreshBackups();
+        refreshDictation();
         m_celularRegistered.clear();   // o cérebro pode ter sido trocado: registra a obra aberta de novo
         m_celularRegisterUnsupported = false;
         m_celularRegisterNotice.clear();
@@ -1681,6 +1684,7 @@ void AtelierBridge::reloadNotebook()
             m_profile = profile;
             emit profileChanged();
         }
+        claimNewBigbandScore();   // a partitura nova de big band que o Atelier acabou de criar e abrir
         m_messages.clear();
         bool lastFound = m_lastProposalId.isEmpty();
         for (const QJsonValue& value : notebook.value(QStringLiteral("messages")).toArray()) {
@@ -1839,10 +1843,11 @@ void AtelierBridge::loadInstruments()
             previousFamily = family;
         }
 
-        // Esquece instrumentos guardados que o cérebro não conhece mais.
+        // Esquece instrumentos guardados que o cérebro não conhece mais. A bateria fica: ela não está na lista da orquestra,
+        // mas o cérebro a aceita na formação (a formação pronta de big band).
         for (auto it = m_counts.begin(); it != m_counts.end();) {
             const QString id = it.key();
-            const bool known = std::any_of(m_instruments.begin(), m_instruments.end(),
+            const bool known = id == QLatin1String(DRUM_SET_ID) || std::any_of(m_instruments.begin(), m_instruments.end(),
                                            [&id](const QVariant& v) { return v.toMap().value("id").toString() == id; });
             it = known ? std::next(it) : m_counts.erase(it);
         }
@@ -1862,7 +1867,7 @@ QString AtelierBridge::instrumentName(const QString& id) const
             return map.value("name").toString();
         }
     }
-    return id;
+    return id == QLatin1String(DRUM_SET_ID) ? tr("Bateria") : id;
 }
 
 int AtelierBridge::defaultPerStaff(const QString& id) const
@@ -2723,8 +2728,12 @@ void AtelierBridge::autotestStep()
         autotestSemIdStep(notation);
         return;
     }
+    if (mode == QLatin1String("ditado") || mode == QLatin1String("bigband") || mode == QLatin1String("bigbandverify")) {
+        autotestOndaStep(notation);
+        return;
+    }
     if (mode == QLatin1String("inserir") || mode == QLatin1String("compor") || mode == QLatin1String("biblioteca")
-        || mode == QLatin1String("voz") || mode == QLatin1String("reaper") || mode == QLatin1String("ferramentas") || mode == QLatin1String("qml")) {
+        || mode == QLatin1String("voz") || mode == QLatin1String("reaper") || mode == QLatin1String("ferramentas") || mode == QLatin1String("qml") || mode == QLatin1String("qml2")) {
         autotestFerramentasStep(notation);
         return;
     }

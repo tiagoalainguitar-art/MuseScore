@@ -108,6 +108,9 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     Q_PROPERTY(QString libraryFolder READ libraryFolder NOTIFY foldersChanged)
     Q_PROPERTY(QString profile READ profile NOTIFY profileChanged)
 
+    // ditado (cérebro: /v1/dictation/*): o estado do modelo (instalado, baixando, porcentagem, idioma...)
+    Q_PROPERTY(QVariantMap dictation READ dictation NOTIFY dictationChanged)
+
     // só para o teste automático: ATELIER_AUTOTEST_ABA (aba aberta ao ligar) e ATELIER_AUTOTEST_LARGURA (painel mais estreito)
     Q_PROPERTY(int testTab READ testTab CONSTANT)
     Q_PROPERTY(int testWidth READ testWidth CONSTANT)
@@ -186,6 +189,7 @@ public:
     QVariantMap libraryJob() const { return m_libraryJob; }
     QString libraryFolder() const { return m_libraryFolder; }
     QString profile() const { return m_profile; }
+    QVariantMap dictation() const { return m_dictation; }
 
     Q_INVOKABLE void refreshHealth();
     Q_INVOKABLE void sendSelection();
@@ -236,7 +240,8 @@ public:
     // ferramentas: um pedido ao cérebro com a seleção e o contexto da partitura (ver atelierbridge_ferramentas.cpp).
     //  options: busy (mostra "processando" e deixa cancelar), label, timeout (ms), selection ("range", "all", "transition",
     //  "none"), selectionField, musicxml (manda só a partitura inteira no campo "musicxml"), context, formation,
-    //  apply ("proposal": aplica em vermelho se a resposta trouxer "operations").
+    //  apply ("proposal": aplica em vermelho se a resposta trouxer "operations"), allParts (os compassos selecionados em
+    //  todas as pautas).
     Q_INVOKABLE void callTool(const QString& key, const QString& verb, const QString& path, const QVariantMap& body,
                               const QVariantMap& options = QVariantMap());
     Q_INVOKABLE void cancelTool();
@@ -265,8 +270,22 @@ public:
     Q_INVOKABLE void showTab(int index);                                         // pede ao painel para mostrar uma aba
     Q_INVOKABLE void showTransition();                                           // mostra Compor, na parte "Ligar" (A e B já marcados)
     Q_INVOKABLE void selectMeasuresByNumber(int firstNumber, int lastNumber);    // seleciona os compassos (número impresso) em todas as pautas
+    Q_INVOKABLE QStringList chooseFiles(const QString& title, const QStringList& extensions);   // um ou mais arquivos
+    Q_INVOKABLE void copyToClipboard(const QString& text);
+    Q_INVOKABLE void autotestSelectStaff(int staff, int firstIdx, int lastIdx);   // só para o teste da tela: compassos de uma pauta só
+
+    // ditado (ver atelierbridge_onda.cpp): o modelo é baixado só quando o compositor aperta o botão
+    Q_INVOKABLE void refreshDictation();
+    Q_INVOKABLE void downloadDictation();
+    Q_INVOKABLE void cancelDictationDownload();
+    Q_INVOKABLE void setDictationLanguage(const QString& language);   // "pt", "en" ou "auto"
+
+    // big band: a formação pronta (vira a formação escolhida e uma formação salva) e a partitura nova, aberta no MuseScore
+    Q_INVOKABLE void useBigbandFormation();
+    Q_INVOKABLE void newBigbandScore(const QVariantMap& body);
 
 signals:
+    void dictationChanged();
     void toolBusyChanged();
     void selectionInfoChanged();
     void workBusyChanged();
@@ -412,8 +431,14 @@ private:
     bool transitionIsValid(const notation::INotationPtr& notation, QString& error) const;
     QJsonObject transitionSelection(const notation::INotationPtr& notation, QString& error) const;
 
+    // ditado e big band (atelierbridge_onda.cpp)
+    void setDictation(const QVariantMap& state);
+    void pollDictation();
+    void claimNewBigbandScore();   // a partitura nova de big band que este Atelier criou: o tipo da obra vira Big band
+
     // teste automático (só com a variável de ambiente ATELIER_AUTOTEST; ver fork/LEIA-ME.md)
     void startAutotest();
+    void autotestOndaStep(const notation::INotationPtr& notation);   // modos ditado e bigband (atelierbridge_onda_testes.cpp)
     void autotestFerramentasStep(const notation::INotationPtr& notation);
     void autotestBackupStep(const notation::INotationPtr& notation);
     void autotestAbasStep(const notation::INotationPtr& notation);
@@ -547,6 +572,11 @@ private:
     bool m_jobWatching = false;
     QString m_libraryFolder;
     QString m_profile;
+
+    // ditado
+    QVariantMap m_dictation;
+    QTimer m_dictationTimer;                 // consulta o andamento do download a cada segundo
+    bool m_dictationPollPending = false;
 
     // teste automático
     QTimer m_autotestTimer;

@@ -22,7 +22,13 @@ Item {
     property int navigationRowStart: 100
 
     property int section: 0
-    readonly property var sectionNames: [qsTrc("atelier", "Ligar"), qsTrc("atelier", "Harmonia"), qsTrc("atelier", "Receitas"), qsTrc("atelier", "Contraponto"), qsTrc("atelier", "Revisar")]
+    // "Big band" (5) só aparece nas obras do tipo Big band (Caderno ou Formação).
+    readonly property bool bigband: !!root.bridge && root.bridge.profile === "bigband"
+    readonly property var sectionNames: {
+        const names = [qsTrc("atelier", "Ligar"), qsTrc("atelier", "Harmonia"), qsTrc("atelier", "Receitas"), qsTrc("atelier", "Contraponto"), qsTrc("atelier", "Revisar")]
+        return root.bigband ? names.concat([qsTrc("atelier", "Big band")]) : names
+    }
+    readonly property alias bigbandView: bigbandView   // só para o teste da tela
     readonly property string selText: root.bridge ? root.bridge.selectionInfo : ""
     property string notice: ""          // erro ou aviso do último pedido
     property string info: ""            // resultado que não muda a música
@@ -180,6 +186,12 @@ Item {
 
     Connections {
         target: root.bridge
+
+        function onProfileChanged() {
+            if (!root.bigband && root.section === 5) {
+                root.section = 0   // a obra não é (ou deixou de ser) de big band
+            }
+        }
 
         function onTransitionRequested() {
             root.section = 0   // o mapa da peça pediu para ligar duas seções
@@ -407,12 +419,30 @@ Item {
                     }
                 }
 
-                TextBox {
-                    hint: qsTrc("atelier", "Pedido (opcional), ex.: termine suspenso")
-                    view: root
-                    nav: 9
-                    value: root.transitionCommand
-                    onValueChanged: root.transitionCommand = value
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    TextBox {
+                        hint: qsTrc("atelier", "Pedido (opcional), ex.: termine suspenso")
+                        view: root
+                        nav: 9
+                        value: root.transitionCommand
+                        onValueChanged: root.transitionCommand = value
+                    }
+
+                    MicButton {
+                        bridge: root.bridge
+                        key: "dictationTransition"
+                        view: root
+                        nav: 9
+                        onTranscribed: function(text) {
+                            root.transitionCommand = root.transitionCommand.trim() === "" ? text : root.transitionCommand.trim() + " " + text
+                        }
+                        onFailed: function(message) {
+                            root.notice = message
+                        }
+                    }
                 }
 
                 Btn {
@@ -539,12 +569,30 @@ Item {
                     dim: true
                 }
 
-                TextBox {
-                    hint: qsTrc("atelier", "Pedido (opcional)")
-                    view: root
-                    nav: 25
-                    value: root.harmonyCommand
-                    onValueChanged: root.harmonyCommand = value
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    TextBox {
+                        hint: qsTrc("atelier", "Pedido (opcional)")
+                        view: root
+                        nav: 25
+                        value: root.harmonyCommand
+                        onValueChanged: root.harmonyCommand = value
+                    }
+
+                    MicButton {
+                        bridge: root.bridge
+                        key: "dictationHarmony"
+                        view: root
+                        nav: 25
+                        onTranscribed: function(text) {
+                            root.harmonyCommand = root.harmonyCommand.trim() === "" ? text : root.harmonyCommand.trim() + " " + text
+                        }
+                        onFailed: function(message) {
+                            root.notice = message
+                        }
+                    }
                 }
 
                 Btn {
@@ -827,7 +875,7 @@ Item {
             // ------------------------------------------------------------------------------------ Revisar
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: root.section === 5
+                visible: root.section === 4
                 spacing: 8
 
                 Lbl {
@@ -917,6 +965,16 @@ Item {
                         }
                     }
                 }
+            }
+
+            // ------------------------------------------------------------------------------------ Big band
+            BigBandView {
+                id: bigbandView
+
+                visible: root.section === 5 && root.bigband
+                bridge: root.bridge
+                navigationPanel: root.navigationPanel
+                navigationRowStart: root.navigationRowStart + 300
             }
 
             // Opções devolvidas pelo cérebro (ligar, rearmonizar, contraponto)

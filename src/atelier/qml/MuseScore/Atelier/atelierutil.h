@@ -49,6 +49,7 @@ inline const QString MODE_EDIT = QStringLiteral("editar");
 inline const muse::String ORCHESTRAL_ORDER_ID = u"orchestra";
 inline const muse::String KEYBOARDS_FAMILY_ID = u"keyboards";
 inline const char* const SETTINGS_FORMATION = "atelier/formation";
+inline const char* const DRUM_SET_ID = "drum_set";   // a bateria do cérebro (só a big band tem)
 
 inline QString encoded(const QString& text)
 {
@@ -172,6 +173,31 @@ inline QString partShapeText(const INotationPtr& notation)
                       + QStringLiteral(",maiorAcorde=") + QString::number(biggestChord) + QStringLiteral(")"));
     }
     return shapes.join(QStringLiteral(", "));
+}
+
+//! Seleciona os compassos de uma posição a outra numa pauta só (como o compositor faria com o mouse). Só para o teste automático.
+inline void selectStaffMeasures(const INotationPtr& notation, staff_idx_t staff, int firstIdx, int lastIdx)
+{
+    Score* score = notation->elements()->msScore();
+    Measure* first = score->crMeasure(firstIdx);
+    Measure* last = score->crMeasure(lastIdx);
+    if (!first || !last || staff >= score->nstaves()) {
+        return;
+    }
+    ChordRest* a = nullptr;
+    ChordRest* b = nullptr;
+    for (Segment* s = first->first(SegmentType::ChordRest); s && !a; s = s->next(SegmentType::ChordRest)) {
+        EngravingItem* e = s->element(staff2track(staff));
+        a = e && e->isChordRest() ? toChordRest(e) : nullptr;
+    }
+    for (Segment* s = last->first(SegmentType::ChordRest); s; s = s->next(SegmentType::ChordRest)) {
+        EngravingItem* e = s->element(staff2track(staff));
+        b = e && e->isChordRest() ? toChordRest(e) : b;
+    }
+    if (a && b) {
+        notation->interaction()->select({ a }, SelectType::SINGLE, staff);
+        notation->interaction()->select({ b }, SelectType::RANGE, staff);
+    }
 }
 
 //! Seleciona os compassos de uma posição a outra, em todas as pautas (como o compositor faria com o mouse).

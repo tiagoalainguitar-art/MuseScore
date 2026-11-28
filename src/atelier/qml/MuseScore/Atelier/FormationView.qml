@@ -21,6 +21,7 @@ Item {
     property int navigationRowStart: 20
 
     property string formationName: ""
+    readonly property alias bigbandBox: bigbandBox   // só para o teste da tela
 
     function savedModel() {
         const list = []
@@ -83,6 +84,19 @@ Item {
                     savedPicker.currentIndex = -1
                 }
             }
+        }
+
+        // Big band: a formação pronta, a partitura nova e o tipo da obra
+        BigBandBox {
+            id: bigbandBox
+
+            bridge: root.bridge
+            navigationPanel: root.navigationPanel
+            navigationRowStart: root.navigationRowStart + 900
+        }
+
+        SeparatorLine {
+            Layout.fillWidth: true
         }
 
         // Instrumentos por família, com − e +

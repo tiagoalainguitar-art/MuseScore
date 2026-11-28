@@ -492,6 +492,15 @@ void AtelierBridge::callTool(const QString& key, const QString& verb, const QStr
             finishTool(key, false, QVariant(), error);
             return;
         }
+        if (options.value("allParts").toBool()) {
+            // Os compassos selecionados em todas as pautas (o baixo e a bateria da big band leem os kicks de todos os sopros).
+            const std::vector<Part*>& parts = notation->elements()->msScore()->parts();
+            info.tokens = QJsonArray();
+            info.partNames.clear();
+            for (size_t i = 0; i < parts.size(); ++i) {
+                info.tokens.append(QStringLiteral("p%1").arg(i));
+            }
+        }
         haveInfo = true;
     } else if (selectionMode == QLatin1String("region")) {
         // Uma passagem dada por posições (a de uma versão guardada): todas as pautas, ou as fichas dadas em "parts".

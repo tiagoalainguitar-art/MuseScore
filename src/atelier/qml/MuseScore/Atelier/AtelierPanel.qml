@@ -222,10 +222,234 @@ Item {
         }
     }
 
+
+    // Só para o teste automático (ATELIER_AUTOTEST_MODE=qml2): o mesmo, para o ditado na Conversa, o guia importado do chat
+    // (Biblioteca), a formação de big band (Formação) e a parte Big band de Compor. Use com obras/bigband_teste.musicxml,
+    // o cérebro de teste com o ditado de mentira já instalado (FALSO_DITADO_INSTALADO=1), ATELIER_AUTOTEST_DITADO (pasta com
+    // fala.wav) e ATELIER_AUTOTEST_GUIAS (pasta com harmonia-parte1.md e harmonia-parte2.md).
+    QtObject {
+        id: qmlTest2
+
+        property bool finished: false
+        property int step: 0
+        property int warmUp: 0
+        property int ticks: 0
+        property string probe: ""
+        property string waiting: ""
+        property var savedFormation: []
+        property var hit: ({ "key": "", "ok": false, "data": null, "message": "" })
+
+        function note(ok, what, detail) {
+            atelierBridge.autotestNote("  [" + (ok ? "ok" : "FALHOU") + "] " + what + (detail ? ": " + detail : ""))
+        }
+
+        function wait(key) {
+            qmlTest2.waiting = key
+            qmlTest2.ticks = 0
+        }
+
+        function guide(id) {
+            for (let i = 0; i < libraryView.guides.length; ++i) {
+                if (libraryView.guides[i].id === id) {
+                    return libraryView.guides[i]
+                }
+            }
+            return null
+        }
+
+        function savedNames() {
+            const names = []
+            for (let i = 0; i < atelierBridge.savedFormations.length; ++i) {
+                names.push(atelierBridge.savedFormations[i].name)
+            }
+            return names
+        }
+
+        function run() {
+            if (++qmlTest2.warmUp < 5) {
+                if (qmlTest2.warmUp === 1) {
+                    atelierBridge.autotestNote("  [roteiro da tela esquentando]")
+                    qmlTest2.savedFormation = atelierBridge.formation   // devolvida no fim (e ao parar antes)
+                }
+                return
+            }
+            if (qmlTest2.waiting !== "") {
+                if (qmlTest2.probe !== "") {
+                    qmlTest2.note(workStrip.visible && atelierBridge.workBusy, "A faixa Processando/Cancelar aparece durante: " + qmlTest2.probe, String(atelierBridge.workLabel))
+                    qmlTest2.probe = ""
+                }
+                if (++qmlTest2.ticks < 100) {
+                    return
+                }
+                qmlTest2.note(false, "esperando a resposta de " + qmlTest2.waiting)
+                qmlTest2.waiting = ""
+            }
+            const last = qmlTest2.hit
+            const gi = libraryView.guideImport
+            const bb = comporView.bigbandView
+            // Só para as capturas de tela: ATELIER_AUTOTEST_PARAR_EM para o roteiro num passo, com a tela que interessa à vista.
+            const stopAt = atelierBridge.autotestEnv("ATELIER_AUTOTEST_PARAR_EM")
+            if (stopAt !== "" && (Number(stopAt) === qmlTest2.step || (stopAt === "botao" && qmlTest2.step === 0))) {
+                atelierBridge.formation = qmlTest2.savedFormation
+                if (qmlTest2.step === 0) {
+                    chatView.dictation.confirming = stopAt !== "botao"   // "botao": o botão Baixar o ditado, antes de confirmar
+                } else if (qmlTest2.step === 2) {
+                    root.currentTab = 6
+                    libraryView.section = 1
+                } else if (qmlTest2.step === 8) {
+                    root.currentTab = 1
+                    formationView.bigbandBox.formOpen = true
+                } else {
+                    root.currentTab = 0
+                }
+                atelierBridge.autotestNote("=== teste automatico terminou ===")
+                qmlTest2.finished = true
+                return
+            }
+            switch (qmlTest2.step++) {
+            case 0:
+                atelierBridge.autotestNote("Q0 inicio pela tela (ditado, guia do chat, big band)")
+                atelierBridge.command = "Orquestre"
+                chatView.dictation.dictateFile(atelierBridge.autotestEnv("ATELIER_AUTOTEST_DITADO") + "/fala.wav")
+                qmlTest2.probe = "o ditado (ouvindo a gravação)"
+                qmlTest2.wait("dictationChat")
+                break
+            case 1:
+                qmlTest2.note(last.ok && atelierBridge.command.indexOf("Orquestre ") === 0 && atelierBridge.command.indexOf("cordas") > 0,
+                              "Conversa: o texto ditado entra na caixa, depois do que já estava, sem enviar", atelierBridge.command)
+                qmlTest2.note(!atelierBridge.busy && atelierBridge.messages.length === 0, "Conversa: nada foi enviado ao chat")
+                atelierBridge.command = ""
+                gi.previewFiles([atelierBridge.autotestEnv("ATELIER_AUTOTEST_GUIAS") + "/harmonia-parte1.md", atelierBridge.autotestEnv("ATELIER_AUTOTEST_GUIAS") + "/harmonia-parte2.md"])
+                qmlTest2.wait("guidePreview")
+                break
+            case 2: {
+                const p = gi.preview
+                qmlTest2.note(last.ok && p !== null && p.contagem.boas === 5 && p.contagem.repetidas === 1 && p.contagem.com_problema === 1 && gi.marked().length === 5
+                              && p.partes.lidas.length === 2, "Biblioteca: prévia de 2 partes (5 boas, 1 repetida, 1 com problema; só as boas marcadas)",
+                              last.ok ? gi.countsText(p) : last.message)
+                let broken = null
+                for (let i = 0; p && i < p.regras.length; ++i) {
+                    if (p.regras[i].estado === "erro") {
+                        broken = p.regras[i]
+                    }
+                }
+                if (!broken) {
+                    qmlTest2.note(false, "Biblioteca: a regra com problema")
+                    qmlTest2.finished = true
+                    return
+                }
+                gi.startEdit(broken)
+                gi.editText = "Evite dobrar a terça do acorde maior nas vozes externas."
+                gi.saveEdit()
+                qmlTest2.wait("guideEdit")
+                break
+            }
+            case 3: {
+                const p = gi.preview
+                qmlTest2.note(last.ok && p.contagem.com_problema === 0 && gi.marked().length === 6, "Biblioteca: Editar conserta a regra com problema e ela fica marcada",
+                              last.ok ? gi.countsText(p) : last.message)
+                gi.toggle(p.regras[0].n)   // desmarca a primeira
+                qmlTest2.note(gi.marked().length === 5, "Biblioteca: desmarcar uma regra")
+                gi.approve()
+                qmlTest2.wait("guideCommit")
+                break
+            }
+            case 4:
+                qmlTest2.note(last.ok && last.data.regras_gravadas === 5 && gi.preview === null && gi.info !== "", "Biblioteca: Aprovar importa as 5 marcadas", gi.info)
+                qmlTest2.wait("guide")
+                atelierBridge.callTool("guide", "GET", "/v1/library/guide", {}, {})   // a lista relida (a tela também relê sozinha)
+                break
+            case 5: {
+                const h = qmlTest2.guide("harmonia")
+                qmlTest2.note(h !== null && h.existe && libraryView.imported(h) && h.origem === "importado do chat", "Biblioteca: a lista marca o guia importado do chat", h ? h.origem : "")
+                libraryView.generateGuide(h, false)
+                qmlTest2.note(libraryView.confirmGenerate === "harmonia" && !atelierBridge.workBusy, "Biblioteca: gerar um guia importado pede confirmação antes (nada começou)")
+                libraryView.confirmGenerate = ""
+                gi.topic = "harmonia"
+                gi.inParts = true
+                gi.part = 2
+                gi.parts = 5
+                gi.copyPrompt()
+                qmlTest2.wait("guidePrompt")
+                break
+            }
+            case 6:
+                qmlTest2.note(last.ok && last.data.parte === 2 && last.data.de === 5 && last.data.assunto === "harmonia" && gi.info.indexOf("Copiado") === 0,
+                              "Biblioteca: copiar o texto pronto (assunto e parte 2 de 5)", gi.info)
+                atelierBridge.useBigbandFormation()
+                qmlTest2.wait("bbFormation")
+                break
+            case 7:
+                qmlTest2.note(last.ok && atelierBridge.formationSummary.indexOf("Bateria") > 0 && atelierBridge.formation.length === 10,
+                              "Formação: a formação de big band vira a escolhida (com a bateria)", atelierBridge.formationSummary)
+                atelierBridge.setProfile("bigband")
+                qmlTest2.wait("perfil")
+                break
+            case 8:
+                qmlTest2.note(qmlTest2.savedNames().indexOf("Big band") >= 0, "Formação: e fica guardada como a formação \"Big band\"", qmlTest2.savedNames().join(", "))
+                qmlTest2.note(comporView.sectionNames.length === 6 && comporView.sectionNames[5] === "Big band", "Compor: a parte Big band aparece na obra de big band")
+                atelierBridge.showTab(5)
+                comporView.section = 5
+                bb.loadStyles()
+                qmlTest2.wait("bbStyles")
+                break
+            case 9:
+                qmlTest2.note(last.ok && bb.styles !== null && bb.styles.baixo.length === 7 && bb.visible, "Big band: os estilos chegam e a parte aparece")
+                bb.command = "drop 2 para saxs e trompetes"
+                bb.understand()
+                qmlTest2.wait("bbUnderstand")
+                break
+            case 10:
+                qmlTest2.note(last.ok && bb.info !== "", "Big band: O que entendi", bb.info)
+                atelierBridge.autotestSelectStaff(5, 0, 3)
+                bb.arrange()
+                qmlTest2.wait("bbArrange")
+                break
+            case 11:
+                qmlTest2.note(last.ok && atelierBridge.hasProposal && atelierBridge.explanation.indexOf("Entendi") >= 0 && proposalFlickable.visible,
+                              "Big band: Arranjar põe a proposta em vermelho e a explicação aparece embaixo", String(last.message).substring(0, 120))
+                atelierBridge.rejectProposal()
+                atelierBridge.autotestSelectStaff(0, 0, 7)
+                bb.writeBass(false)
+                qmlTest2.wait("bbBass")
+                break
+            case 12:
+                qmlTest2.note(last.ok && atelierBridge.hasProposal, "Big band: Escrever o baixo", String(last.message).substring(0, 120))
+                atelierBridge.rejectProposal()
+                atelierBridge.autotestSelectStaff(0, 0, 7)
+                bb.drumNotation = "barras"
+                bb.writeDrums()
+                qmlTest2.wait("bbDrums")
+                break
+            case 13:
+                qmlTest2.note(last.ok && atelierBridge.hasProposal, "Big band: Escrever a bateria (em barras)", String(last.message).substring(0, 120))
+                atelierBridge.rejectProposal()
+                atelierBridge.formation = qmlTest2.savedFormation   // a formação do compositor volta como estava
+                atelierBridge.autotestNote("=== teste automatico terminou ===")
+                qmlTest2.finished = true
+                break
+            default:
+                qmlTest2.finished = true
+                break
+            }
+        }
+    }
+
     Connections {
         target: atelierBridge
 
         function onQmlTestTick() {
+            if (atelierBridge.autotestEnv("ATELIER_AUTOTEST_MODE") === "qml2") {
+                if (!qmlTest2.finished) {
+                    try {
+                        qmlTest2.run()
+                    } catch (e2) {
+                        atelierBridge.autotestNote("  [FALHOU] erro no roteiro da tela: " + e2)
+                        qmlTest2.finished = true
+                    }
+                }
+                return
+            }
             if (!qmlTest.finished) {
                 try {
                     qmlTest.run()
@@ -240,6 +464,10 @@ Item {
             if (key === qmlTest.waiting) {
                 qmlTest.hit = { "key": key, "ok": ok, "data": data, "message": message }
                 qmlTest.waiting = ""
+            }
+            if (key === qmlTest2.waiting) {
+                qmlTest2.hit = { "key": key, "ok": ok, "data": data, "message": message }
+                qmlTest2.waiting = ""
             }
         }
     }
