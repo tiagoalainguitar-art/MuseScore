@@ -146,6 +146,43 @@ QString partNoteCountsText(const INotationPtr& notation)
     }
     return counts.join(QStringLiteral(", "));
 }
+
+//! Nome longo e abreviado de cada pauta (só para o teste automático).
+QString partNamesText(const INotationPtr& notation)
+{
+    QStringList names;
+    for (const Part* part : notation->elements()->msScore()->parts()) {
+        names.append(part->instrument()->id().toQString() + QStringLiteral("{") + part->instrument()->nameAsPlainText().toQString()
+                     + QStringLiteral("|") + part->instrument()->abbreviatureAsPlainText().toQString() + QStringLiteral("}"));
+    }
+    return names.join(QStringLiteral(", "));
+}
+
+//! Por pauta: vozes com notas e o maior acorde (só para o teste automático).
+QString partShapeText(const INotationPtr& notation)
+{
+    Score* score = notation->elements()->msScore();
+    QStringList shapes;
+    for (const Part* part : score->parts()) {
+        int voices = 0;
+        size_t biggestChord = 0;
+        for (track_idx_t track = staff2track(part->staves().front()->idx());
+             track < staff2track(part->staves().back()->idx() + 1); ++track) {
+            bool used = false;
+            for (Segment* s = score->firstSegment(SegmentType::ChordRest); s; s = s->next1(SegmentType::ChordRest)) {
+                EngravingItem* e = s->element(track);
+                if (e && e->isChord()) {
+                    used = true;
+                    biggestChord = std::max(biggestChord, toChord(e)->notes().size());
+                }
+            }
+            voices += used ? 1 : 0;
+        }
+        shapes.append(part->instrument()->id().toQString() + QStringLiteral("(vozes=") + QString::number(voices)
+                      + QStringLiteral(",maiorAcorde=") + QString::number(biggestChord) + QStringLiteral(")"));
+    }
+    return shapes.join(QStringLiteral(", "));
+}
 }
 
 AtelierBridge::AtelierBridge(QObject* parent)
@@ -386,8 +423,11 @@ QJsonObject AtelierBridge::buildRequest(const INotationPtr& notation, QString& e
     if (m_mode == MODE_ORCHESTRATE) {
         for (const QVariant& item : formation()) {
             const QVariantMap map = item.toMap();
-            formationJson.append(QJsonObject { { "instrument", map.value("instrument").toString() },
-                                               { "count", map.value("count").toInt() } });
+            QJsonObject entry { { "instrument", map.value("instrument").toString() }, { "count", map.value("count").toInt() } };
+            if (map.value("per_staff").toInt() > 0) {
+                entry["per_staff"] = map.value("per_staff").toInt();
+            }
+            formationJson.append(entry);
         }
     }
     contextJson["formation"] = formationJson;
@@ -568,7 +608,8 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
         const QString kind = op.value(QStringLiteral("op")).toString();
 
         if (kind == QLatin1String("add_part")) {
-            lastAdded = addPart(notation, op.value(QStringLiteral("musescore_instrument")).toString(), error);
+            lastAdded = addPart(notation, op.value(QStringLiteral("musescore_instrument")).toString(), error,
+                                op.value(QStringLiteral("staff_name")).toString().trimmed());
             if (!lastAdded) {
                 ok = false;
                 break;
@@ -692,7 +733,8 @@ bool AtelierBridge::reorderParts(const INotationPtr& notation, QString& error)
     return true;
 }
 
-Part* AtelierBridge::addPart(const INotationPtr& notation, const QString& museScoreInstrumentId, QString& error)
+Part* AtelierBridge::addPart(const INotationPtr& notation, const QString& museScoreInstrumentId, QString& error,
+                             const QString& staffName)
 {
     Score* score = notation->elements()->msScore();
     if (museScoreInstrumentId.isEmpty()) {
@@ -728,7 +770,34 @@ Part* AtelierBridge::addPart(const INotationPtr& notation, const QString& museSc
         error = tr("Não consegui acrescentar a pauta '%1'.").arg(museScoreInstrumentId);
         return nullptr;
     }
-    return score->parts().back();
+    Part* part = score->parts().back();
+    if (!staffName.isEmpty()) {
+        nameStaff(notation, part, staffName);
+    }
+    return part;
+}
+
+//! Nome da pauta dada pelo cérebro ("Flute 1-2", "Horn in F 3-4", "Violin 1"): vira o nome longo; o nome curto
+//! é a abreviação do instrumento (sem a tonalidade, "Hn. in F" vira "Hn.") mais os números ("Fl. 1-2", "Hn. 3-4").
+//! Sem números, só o nome longo muda.
+void AtelierBridge::nameStaff(const INotationPtr& notation, Part* part, const QString& staffName)
+{
+    static const QRegularExpression numbersPattern(QStringLiteral("\\s(\\d+(?:\\s*[-–]\\s*\\d+)?)$"));
+
+    InstrumentKey key;
+    key.instrumentId = part->instrumentId();
+    key.partId = part->id();
+    key.tick = Part::MAIN_INSTRUMENT_TICK;
+
+    INotationPartsPtr parts = notation->parts();
+    static const QRegularExpression transpositionPattern(QStringLiteral("\\s+in\\s+\\S+$"));   // "Hn. in F" vira "Hn."
+    QString abbreviature = part->instrument()->abbreviatureAsPlainText().toQString();
+    abbreviature.remove(transpositionPattern);
+    const QRegularExpressionMatch numbers = numbersPattern.match(staffName);
+    parts->setInstrumentName(key, staffName);
+    if (numbers.hasMatch() && !abbreviature.isEmpty()) {
+        parts->setInstrumentAbbreviature(key, abbreviature + QLatin1Char(' ') + numbers.captured(1));
+    }
 }
 
 bool AtelierBridge::replaceRegion(const INotationPtr& notation, Part* part, int firstIdx, int lastIdx,
@@ -1191,6 +1260,7 @@ void AtelierBridge::loadInstruments()
                                                { "name", item.value(QStringLiteral("name_pt")).toString() },
                                                { "family", family },
                                                { "familyName", index < static_cast<int>(families.size()) ? families[index].name : family },
+                                               { "defaultPerStaff", item.value(QStringLiteral("default_per_staff")).toInt() == 2 ? 2 : 1 },
                                                { "firstOfFamily", family != previousFamily } });
             previousFamily = family;
         }
@@ -1201,6 +1271,9 @@ void AtelierBridge::loadInstruments()
             const bool known = std::any_of(m_instruments.begin(), m_instruments.end(),
                                            [&id](const QVariant& v) { return v.toMap().value("id").toString() == id; });
             it = known ? std::next(it) : m_counts.erase(it);
+        }
+        for (auto it = m_perStaff.begin(); it != m_perStaff.end();) {
+            it = m_counts.contains(it.key()) ? std::next(it) : m_perStaff.erase(it);
         }
         emit instrumentsChanged();
         emit formationChanged();
@@ -1218,6 +1291,29 @@ QString AtelierBridge::instrumentName(const QString& id) const
     return id;
 }
 
+int AtelierBridge::defaultPerStaff(const QString& id) const
+{
+    for (const QVariant& v : m_instruments) {
+        const QVariantMap map = v.toMap();
+        if (map.value("id").toString() == id) {
+            return map.value("defaultPerStaff").toInt();
+        }
+    }
+    return 0;
+}
+
+//! Quantos instrumentistas por pauta: só os instrumentos que dividem pauta por padrão (2) aceitam escolher;
+//! os outros ficam em 1. Lista de instrumentos ainda sem chegar: vale só o que foi escolhido (0 = não mandar).
+int AtelierBridge::formationPerStaff(const QString& instrumentId) const
+{
+    const int chosen = m_perStaff.value(instrumentId);
+    const int standard = defaultPerStaff(instrumentId);
+    if (standard == 0) {
+        return chosen;
+    }
+    return standard == 2 && chosen > 0 ? chosen : standard;
+}
+
 QVariantList AtelierBridge::formation() const
 {
     QVariantList list;
@@ -1226,7 +1322,8 @@ QVariantList AtelierBridge::formation() const
         const int count = m_counts.value(id);
         if (count > 0 && !seen.contains(id)) {
             seen.append(id);
-            list.append(QVariantMap { { "instrument", id }, { "count", count }, { "name", instrumentName(id) } });
+            list.append(QVariantMap { { "instrument", id }, { "count", count }, { "name", instrumentName(id) },
+                                      { "per_staff", formationPerStaff(id) } });
         }
     };
     for (const QVariant& v : m_instruments) {
@@ -1241,12 +1338,17 @@ QVariantList AtelierBridge::formation() const
 void AtelierBridge::setFormation(const QVariantList& items)
 {
     m_counts.clear();
+    m_perStaff.clear();
     for (const QVariant& v : items) {
         const QVariantMap map = v.toMap();
         const QString id = map.value("instrument").toString();
         const int count = std::clamp(map.value("count").toInt(), 0, MAX_INSTRUMENT_COUNT);
         if (!id.isEmpty() && count > 0) {
             m_counts[id] = count;
+            const int perStaff = map.value("per_staff").toInt();
+            if (perStaff == 1 || perStaff == 2) {
+                m_perStaff[id] = perStaff;
+            }
         }
     }
     storeFormation();
@@ -1262,7 +1364,11 @@ QString AtelierBridge::formationSummary() const
     QStringList parts;
     for (const QVariant& v : chosen) {
         const QVariantMap map = v.toMap();
-        parts.append(QStringLiteral("%1 × %2").arg(map.value("count").toInt()).arg(map.value("name").toString()));
+        QString text = QStringLiteral("%1 × %2").arg(map.value("count").toInt()).arg(map.value("name").toString());
+        if (map.value("per_staff").toInt() == 2) {
+            text += tr(" (2 por pauta)");
+        }
+        parts.append(text);
     }
     return tr("Formação: %1").arg(parts.join(QStringLiteral(", ")));
 }
@@ -1280,6 +1386,7 @@ void AtelierBridge::adjustFormation(const QString& instrumentId, int delta)
     }
     if (count == 0) {
         m_counts.remove(instrumentId);
+        m_perStaff.remove(instrumentId);
     } else {
         m_counts[instrumentId] = count;
     }
@@ -1287,9 +1394,22 @@ void AtelierBridge::adjustFormation(const QString& instrumentId, int delta)
     emit formationChanged();
 }
 
+void AtelierBridge::setPerStaff(const QString& instrumentId, int perStaff)
+{
+    // Só instrumentos escolhidos e que dividem pauta por padrão; 1 ou 2 instrumentistas por pauta.
+    if ((perStaff != 1 && perStaff != 2) || !m_counts.contains(instrumentId) || defaultPerStaff(instrumentId) != 2
+        || formationPerStaff(instrumentId) == perStaff) {
+        return;
+    }
+    m_perStaff[instrumentId] = perStaff;
+    storeFormation();
+    emit formationChanged();
+}
+
 void AtelierBridge::clearFormation()
 {
     m_counts.clear();
+    m_perStaff.clear();
     storeFormation();
     emit formationChanged();
 }
@@ -1305,6 +1425,10 @@ void AtelierBridge::loadStoredFormation()
         const int count = std::clamp(item.value(QStringLiteral("count")).toInt(), 0, MAX_INSTRUMENT_COUNT);
         if (!id.isEmpty() && count > 0) {
             m_counts[id] = count;
+            const int perStaff = item.value(QStringLiteral("per_staff")).toInt();
+            if (perStaff == 1 || perStaff == 2) {
+                m_perStaff[id] = perStaff;
+            }
         }
     }
 }
@@ -1313,7 +1437,11 @@ void AtelierBridge::storeFormation() const
 {
     QJsonArray array;
     for (auto it = m_counts.cbegin(); it != m_counts.cend(); ++it) {
-        array.append(QJsonObject { { "instrument", it.key() }, { "count", it.value() } });
+        QJsonObject item { { "instrument", it.key() }, { "count", it.value() } };
+        if (m_perStaff.contains(it.key())) {
+            item["per_staff"] = m_perStaff.value(it.key());
+        }
+        array.append(item);
     }
     QSettings settings;
     settings.setValue(SETTINGS_FORMATION, QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
@@ -1344,7 +1472,8 @@ void AtelierBridge::loadSavedFormations()
             for (const QJsonValue& value : it.value().toArray()) {
                 const QJsonObject item = value.toObject();
                 items.append(QVariantMap { { "instrument", item.value(QStringLiteral("instrument")).toString() },
-                                           { "count", item.value(QStringLiteral("count")).toInt() } });
+                                           { "count", item.value(QStringLiteral("count")).toInt() },
+                                           { "per_staff", item.value(QStringLiteral("per_staff")).toInt() } });
             }
             m_savedFormations.append(QVariantMap { { "name", it.key() }, { "items", items } });
         }
@@ -1383,7 +1512,11 @@ void AtelierBridge::saveFormation(const QString& name)
     QJsonArray items;
     for (const QVariant& v : chosen) {
         const QVariantMap map = v.toMap();
-        items.append(QJsonObject { { "instrument", map.value("instrument").toString() }, { "count", map.value("count").toInt() } });
+        QJsonObject item { { "instrument", map.value("instrument").toString() }, { "count", map.value("count").toInt() } };
+        if (map.value("per_staff").toInt() > 0) {
+            item["per_staff"] = map.value("per_staff").toInt();
+        }
+        items.append(item);
     }
     callApi("PUT", QStringLiteral("/v1/formations/") + encoded(trimmed), QJsonDocument(items), [this, trimmed](int status, const QJsonDocument& json) {
         if (status != 200) {
@@ -1663,6 +1796,63 @@ void AtelierBridge::autotestStep()
         case 7: setCommand(QStringLiteral("semnovas")); sendSelection(); break;
         case 8:
             autotestLog(QStringLiteral("O7 sem pautas novas: ") + order() + autotestSnapshot());
+            autotestLog(QStringLiteral("=== teste automatico terminou ==="));
+            m_autotestTimer.stop();
+            break;
+        default: m_autotestTimer.stop(); break;
+        }
+        return;
+    }
+    if (mode == QLatin1String("dividida")) {
+        // Pautas divididas (use com um cérebro de mentira que devolve add_part com players e staff_name).
+        if (m_busy && ++m_autotestWaitTicks < 600) {
+            return;
+        }
+        m_autotestWaitTicks = 0;
+        const auto state = [&notation]() {
+            return QStringLiteral("nomes=[") + partNamesText(notation) + QStringLiteral("] formas=[") + partShapeText(notation) + QStringLiteral("] ");
+        };
+        static QString storedFormation;   // a formação guardada do compositor, devolvida no fim
+        static int waited = 0;
+        switch (m_autotestStep++) {
+        case 0:
+            if (m_instruments.isEmpty() && ++waited < 30) {   // espera a lista de instrumentos do cérebro
+                --m_autotestStep;
+                return;
+            }
+            autotestLog(QStringLiteral("D0 inicio:           ") + state() + autotestSnapshot());
+            autotestSelect(notation);
+            break;
+        case 1: {
+            // Formação: flauta 2 (2 por pauta, padrão), trompa 4 (trocada para 1 por pauta), violino 2 (não divide:
+            // o pedido de 2 por pauta é ignorado), oboé 1 (2 por pauta, padrão).
+            storedFormation = QSettings().value(SETTINGS_FORMATION).toString();
+            clearFormation();
+            adjustFormation(QStringLiteral("flute"), 2);
+            adjustFormation(QStringLiteral("horn_f"), 4);
+            adjustFormation(QStringLiteral("violin"), 2);
+            adjustFormation(QStringLiteral("oboe"), 1);
+            setPerStaff(QStringLiteral("horn_f"), 1);
+            setPerStaff(QStringLiteral("violin"), 2);
+            autotestLog(QStringLiteral("D1 formacao:         ") + formationSummary());
+            autotestLog(QStringLiteral("  guardada: ") + QSettings().value(SETTINGS_FORMATION).toString());
+            m_counts.clear();
+            m_perStaff.clear();
+            loadStoredFormation();
+            autotestLog(QStringLiteral("  relida das configuracoes: ") + formationSummary());
+            setFormation(formation());   // o mesmo caminho de uma formação salva
+            autotestLog(QStringLiteral("  recarregada como salva:   ") + formationSummary());
+            setCommand(QStringLiteral("dividida"));
+            sendSelection();
+        } break;
+        case 2:
+            autotestLog(QStringLiteral("D2 apos aplicar:     ") + state() + autotestSnapshot());
+            rejectProposal();
+            break;
+        case 3:
+            autotestLog(QStringLiteral("D3 apos rejeitar:    ") + state() + autotestSnapshot());
+            clearFormation();
+            QSettings().setValue(SETTINGS_FORMATION, storedFormation);
             autotestLog(QStringLiteral("=== teste automatico terminou ==="));
             m_autotestTimer.stop();
             break;

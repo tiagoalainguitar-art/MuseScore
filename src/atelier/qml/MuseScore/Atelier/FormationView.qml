@@ -115,6 +115,13 @@ Item {
                             return root.bridge.formationCount(entry.modelData.id)
                         }
 
+                        // Instrumentos que dividem a pauta por padrão (flauta, trompa...) deixam escolher 1 ou 2 por pauta.
+                        readonly property bool canSplit: entry.modelData.defaultPerStaff === 2
+                        readonly property int perStaff: {
+                            const dependency = root.bridge.formation
+                            return root.bridge.formationPerStaff(entry.modelData.id)
+                        }
+
                         width: instrumentColumn.width
                         spacing: 2
 
@@ -173,6 +180,21 @@ Item {
 
                                 onClicked: root.bridge.adjustFormation(entry.modelData.id, 1)
                             }
+                        }
+
+                        // Instrumentistas por pauta (só flauta, trompa... que dividem a pauta por padrão), logo abaixo do nome.
+                        FlatButton {
+                            visible: entry.canSplit && entry.count > 0
+                            text: entry.perStaff === 2 ? qsTrc("atelier", "2 por pauta") : qsTrc("atelier", "1 por pauta")
+                            minWidth: 0
+                            accentButton: entry.perStaff === 2
+                            accessible.name: qsTrc("atelier", "Instrumentistas por pauta, %1: %2").arg(entry.modelData.name).arg(entry.perStaff)
+
+                            navigation.panel: root.navigationPanel
+                            navigation.row: root.navigationRowStart + 4 + entry.index
+                            navigation.column: 2
+
+                            onClicked: root.bridge.setPerStaff(entry.modelData.id, entry.perStaff === 2 ? 1 : 2)
                         }
                     }
                 }

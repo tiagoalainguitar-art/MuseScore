@@ -115,6 +115,8 @@ public:
     // formação
     Q_INVOKABLE int formationCount(const QString& instrumentId) const;
     Q_INVOKABLE void adjustFormation(const QString& instrumentId, int delta);
+    Q_INVOKABLE int formationPerStaff(const QString& instrumentId) const;   // 1 ou 2 instrumentistas por pauta
+    Q_INVOKABLE void setPerStaff(const QString& instrumentId, int perStaff);
     Q_INVOKABLE void clearFormation();
     Q_INVOKABLE void loadSavedFormation(const QString& name);
     Q_INVOKABLE void saveFormation(const QString& name);
@@ -159,7 +161,9 @@ private:
     // aplicação da proposta
     bool applyProposal(const notation::INotationPtr& notation, const QJsonObject& proposal, QString& error);
     bool reorderParts(const notation::INotationPtr& notation, QString& error);
-    mu::engraving::Part* addPart(const notation::INotationPtr& notation, const QString& museScoreInstrumentId, QString& error);
+    mu::engraving::Part* addPart(const notation::INotationPtr& notation, const QString& museScoreInstrumentId, QString& error,
+                                 const QString& staffName = QString());
+    void nameStaff(const notation::INotationPtr& notation, mu::engraving::Part* part, const QString& staffName);
     bool replaceRegion(const notation::INotationPtr& notation, mu::engraving::Part* part, int firstIdx, int lastIdx,
                        const QByteArray& musicXml, QString& error);
     void removeProposalColor(const notation::INotationPtr& notation);
@@ -192,6 +196,7 @@ private:
     void loadStoredFormation();
     void storeFormation() const;
     QString instrumentName(const QString& id) const;
+    int defaultPerStaff(const QString& id) const;   // 0 = instrumento desconhecido (lista ainda não chegou)
 
     // aceitar automaticamente quando o compositor edita a partitura
     void watchNotation();
@@ -235,6 +240,7 @@ private:
     // formação
     QVariantList m_instruments;
     QMap<QString, int> m_counts;
+    QMap<QString, int> m_perStaff;   // só o que o compositor escolheu (1 ou 2); o resto vale o padrão do instrumento
     QVariantList m_savedFormations;
     QString m_formationNotice;
     QString m_monthSpend;
