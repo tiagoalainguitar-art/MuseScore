@@ -130,6 +130,22 @@ QString partOrderText(const INotationPtr& notation)
     }
     return ids.join(QStringLiteral(", "));
 }
+
+//! Quantas notas tem cada pauta (id do instrumento=notas), só para o teste automático.
+QString partNoteCountsText(const INotationPtr& notation)
+{
+    Score* score = notation->elements()->msScore();
+    QStringList counts;
+    for (const Part* part : score->parts()) {
+        int notes = 0;
+        for (Segment* s = score->firstSegment(SegmentType::ChordRest); s; s = s->next1(SegmentType::ChordRest)) {
+            notes += static_cast<int>(notesOf(s, staff2track(part->staves().front()->idx()),
+                                              staff2track(part->staves().back()->idx() + 1)).size());
+        }
+        counts.append(part->instrument()->id().toQString() + QLatin1Char('=') + QString::number(notes));
+    }
+    return counts.join(QStringLiteral(", "));
+}
 }
 
 AtelierBridge::AtelierBridge(QObject* parent)
@@ -540,6 +556,10 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
     const size_t startIdx = undo->currentStateIndex();
     m_applying = true;
 
+    // Os "pN" valem para as pautas de ANTES da proposta: guarda os ponteiros agora, porque criar pautas pode
+    // deslocar os índices de score->parts() (os objetos Part continuam os mesmos).
+    const std::vector<Part*> initialParts = score->parts();
+
     bool ok = true;
     bool createdStaff = false;
     Part* lastAdded = nullptr;
@@ -559,7 +579,7 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
             const QRegularExpressionMatch match = tokenPattern.match(op.value(QStringLiteral("part")).toString());
             if (match.hasMatch()) {
                 const size_t index = match.captured(1).toULongLong();
-                target = index < score->parts().size() ? score->parts()[index] : nullptr;
+                target = index < initialParts.size() ? initialParts[index] : nullptr;
             }
             if (!target) {
                 error = tr("Não achei a pauta de destino da proposta.");
@@ -661,7 +681,11 @@ bool AtelierBridge::reorderParts(const INotationPtr& notation, QString& error)
     }
     notation->parts()->setParts(list, orchestral);
 
-    if (score->parts().size() != entries.size()) {
+    bool applied = score->parts().size() == sorted.size();
+    for (size_t i = 0; applied && i < sorted.size(); ++i) {
+        applied = score->parts()[i] == sorted[i].part;
+    }
+    if (!applied) {
         error = tr("Não consegui pôr as pautas na ordem orquestral.");
         return false;
     }
@@ -1639,6 +1663,49 @@ void AtelierBridge::autotestStep()
         case 7: setCommand(QStringLiteral("semnovas")); sendSelection(); break;
         case 8:
             autotestLog(QStringLiteral("O7 sem pautas novas: ") + order() + autotestSnapshot());
+            autotestLog(QStringLiteral("=== teste automatico terminou ==="));
+            m_autotestTimer.stop();
+            break;
+        default: m_autotestTimer.stop(); break;
+        }
+        return;
+    }
+    if (mode == QLatin1String("ordem2")) {
+        // Ficha "p0" resolvida antes de criar pautas: a partitura começa com violino (p0) e piano, na ordem
+        // "Orquestra" automática; o cérebro de mentira manda criar a flauta ANTES de trocar os compassos de p0.
+        if (m_busy && ++m_autotestWaitTicks < 600) {
+            return;
+        }
+        m_autotestWaitTicks = 0;
+        const auto order = [&notation]() {
+            return QStringLiteral("ordem=[") + partOrderText(notation) + QStringLiteral("] notas=[") + partNoteCountsText(notation) + QStringLiteral("] ");
+        };
+        switch (m_autotestStep++) {
+        case 0: {
+            INotationPartsPtr parts = notation->parts();
+            PartInstrumentList list;
+            PartInstrument violin;
+            violin.instrumentTemplate = instrumentsRepository()->instrumentTemplate(u"violin");
+            violin.isExistingPart = false;
+            list.push_back(violin);
+            for (const Part* part : notation->elements()->msScore()->parts()) {
+                PartInstrument existing;
+                existing.partId = part->id();
+                existing.isExistingPart = true;
+                list.push_back(existing);
+            }
+            parts->setParts(list, instrumentsRepository()->order(ORCHESTRAL_ORDER_ID));
+            autotestLog(QStringLiteral("P0 violino em p0:    ") + order() + QStringLiteral("ordemAutomatica=")
+                        + (parts->scoreOrder().isCustom() ? QStringLiteral("nao") : QStringLiteral("sim")) + QStringLiteral(" ") + autotestSnapshot());
+            autotestSelect(notation);
+        } break;
+        case 1: setCommand(QStringLiteral("fichas")); sendSelection(); break;
+        case 2:
+            autotestLog(QStringLiteral("P1 apos aplicar:     ") + order() + autotestSnapshot());
+            rejectProposal();
+            break;
+        case 3:
+            autotestLog(QStringLiteral("P2 apos rejeitar:    ") + order() + autotestSnapshot());
             autotestLog(QStringLiteral("=== teste automatico terminou ==="));
             m_autotestTimer.stop();
             break;
