@@ -48,6 +48,9 @@ QString AtelierBridge::celularObra() const
     if (m_workId.isEmpty()) {
         return tr("Abra uma obra para ela aparecer no celular.");
     }
+    if (m_celularRegisterUnsupported) {
+        return tr("O nome desta obra não aparece no celular (cérebro antigo).");
+    }
     if (!m_celularRegistered.startsWith(m_workId + QLatin1Char('\n'))) {
         return tr("Registrando a obra aberta no celular...");
     }
@@ -155,12 +158,13 @@ void AtelierBridge::setCelularRedeLocal(bool on)
     });
 }
 
-//! A obra aberta, com o `atelierId`, entra na lista de obras do celular (PUT /v1/celular-admin/obras). O cérebro SUBSTITUI a
-//! lista inteira, então primeiro se lê a lista de agora (GET /v1/celular-admin/pareamento, campo "obras"), troca-se ou
-//! acrescenta-se esta obra e a lista toda é gravada: as outras obras já registradas não se perdem.
+//! A obra aberta, com o `atelierId`, entra na lista de obras do celular por UMA chamada que o cérebro resolve sozinho, sob
+//! trava: PUT /v1/celular-admin/obras/<id> com {"titulo"}. O cérebro troca o título se o id já está e senão acrescenta, sem mexer
+//! nas outras. A ponte NUNCA usa PUT /v1/celular-admin/obras (que troca a lista inteira) nem lê a lista para juntar: dois
+//! programas ou janelas ao mesmo tempo perderiam obras. Cérebro antigo (404 ou 405): não faz nada e avisa.
 void AtelierBridge::registerCelularWork()
 {
-    if (m_workId.isEmpty() || !m_connected) {
+    if (m_workId.isEmpty() || !m_connected || m_celularRegisterUnsupported) {
         return;
     }
     QString title = workTitle().simplified();
@@ -178,51 +182,31 @@ void AtelierBridge::registerCelularWork()
         return;
     }
     m_celularRegistering = true;
-    const auto finish = [this]() {
+    callApi("PUT", m_celularUpsertPath + QString::fromLatin1(QUrl::toPercentEncoding(work)), jsonOf(QJsonObject { { "titulo", title } }),
+            [this, key, title](int status, const QJsonDocument& json) {
+        if (status == 200) {
+            m_celularRegistered = key;
+            m_celularRegisteredTitle = title;
+            m_celularRegisterNotice.clear();
+        } else if (status == 404 || status == 405) {
+            // Cérebro de uma versão antiga: não sabe registrar uma obra só. Não se troca a lista inteira no lugar.
+            m_celularRegisterUnsupported = true;
+            m_celularRegisterNotice = tr("Este cérebro é de uma versão antiga e não mostra o nome da obra no celular. Feche tudo e abra de novo pelo atalho.");
+        } else if (status != 0) {
+            m_celularRegisterNotice = apiError(status, json);
+        }
+        emit celularChanged();
         m_celularRegistering = false;
         if (m_celularRegisterAgain) {
             m_celularRegisterAgain = false;
             registerCelularWork();
         }
-    };
-    callApi("GET", QStringLiteral("/v1/celular-admin/pareamento"), QJsonDocument(), [this, work, title, key, finish](int status, const QJsonDocument& json) {
-        if (status != 200) {
-            if (status != 0) {
-                m_celularNotice = apiError(status, json);
-                emit celularChanged();
-            }
-            finish();
-            return;
-        }
-        QJsonArray works;
-        bool replaced = false;
-        for (const QJsonValue& value : json.object().value(QStringLiteral("obras")).toArray()) {
-            QJsonObject existing = value.toObject();
-            if (existing.value(QStringLiteral("id")).toString() == work) {
-                existing.insert(QStringLiteral("titulo"), title);
-                replaced = true;
-            }
-            works.append(existing);
-        }
-        if (!replaced) {
-            works.append(QJsonObject { { "id", work }, { "titulo", title } });
-        }
-        while (works.size() > MAX_REGISTERED_WORKS) {
-            works.removeFirst();
-        }
-        callApi("PUT", QStringLiteral("/v1/celular-admin/obras"), jsonOf(QJsonObject { { "obras", works } }),
-                [this, key, title, finish](int putStatus, const QJsonDocument& putJson) {
-            if (putStatus == 200) {
-                m_celularRegistered = key;
-                m_celularRegisteredTitle = title;
-                m_celularNotice.clear();
-            } else if (putStatus != 0) {
-                m_celularNotice = apiError(putStatus, putJson);
-            }
-            emit celularChanged();
-            finish();
-        });
     });
+}
+
+QString AtelierBridge::celularNotice() const
+{
+    return !m_celularNotice.isEmpty() ? m_celularNotice : m_celularRegisterNotice;
 }
 
 //! Modo "celular" (use com um cérebro de teste, porta própria e ATELIER_DADOS de teste; ver fork/LEIA-ME.md).
@@ -359,20 +343,86 @@ void AtelierBridge::autotestCelularStep(const INotationPtr&)
         refreshCelular();
     } break;
     case 7:
+        // Outra janela (ou outro programa) registra a obra dela ao mesmo tempo: a lista não pode ser trocada por uma cópia velha.
+        call(QStringLiteral("outra"), "PUT", QStringLiteral("/v1/celular-admin/obras/outra-janela"), QJsonObject { { "titulo", "Obra da outra janela" } });
+        break;
+    case 8:
+        if (waitFor(done(QStringLiteral("outra")), 20)) {
+            return;
+        }
+        check(QStringLiteral("registrar uma obra por id responde 200"), statusOf(QStringLiteral("outra")) == 200);
+        setTitle(QStringLiteral("Terceiro título"));
+        break;
+    case 9:
+        if (waitFor(m_celularRegistered == m_workId + QStringLiteral("\nTerceiro título"), 30)) {
+            return;
+        }
+        call(QStringLiteral("admin3"), "GET", QStringLiteral("/v1/celular-admin/pareamento"), QJsonObject());
+        break;
+    case 10: {
+        if (waitFor(done(QStringLiteral("admin3")), 20)) {
+            return;
+        }
+        const QStringList list = works(jsonOfRes(QStringLiteral("admin3")));
+        log(QStringLiteral("C3b obras depois:     ") + list.join(QStringLiteral("; ")));
+        check(QStringLiteral("a obra da outra janela não foi apagada pelo registro da obra aberta"), list.contains(QStringLiteral("outra-janela|Obra da outra janela")));
+        check(QStringLiteral("a obra anterior e a aberta (com o título novo) continuam, sem duplicar"),
+              list.contains(QStringLiteral("obra-anterior|Obra anterior")) && list.contains(m_workId + QStringLiteral("|Terceiro título")) && list.size() == 3);
+        // Cérebro antigo: a rota de uma obra só não existe (404). A ponte não faz nada, avisa, e nunca troca a lista inteira.
+        m_celularUpsertPath = QStringLiteral("/v1/celular-admin/obras-que-nao-existem/");
+        m_celularRegistered.clear();
+        setTitle(QStringLiteral("Quarto título"));
+        registerCelularWork();
+    } break;
+    case 11:
+        if (waitFor(m_celularRegisterUnsupported, 20)) {
+            return;
+        }
+        check(QStringLiteral("cérebro antigo (404): a tela avisa em português"), celularNotice().contains(QStringLiteral("versão antiga")), celularNotice());
+        check(QStringLiteral("cérebro antigo: a ponte não tenta de novo sozinha"), m_celularRegisterUnsupported && !m_celularRegistering);
+        call(QStringLiteral("admin4"), "GET", QStringLiteral("/v1/celular-admin/pareamento"), QJsonObject());
+        break;
+    case 12: {
+        if (waitFor(done(QStringLiteral("admin4")), 20)) {
+            return;
+        }
+        const QStringList list = works(jsonOfRes(QStringLiteral("admin4")));
+        check(QStringLiteral("cérebro antigo: a lista do cérebro ficou como estava (nada foi trocado)"),
+              list.size() == 3 && list.contains(m_workId + QStringLiteral("|Terceiro título")) && list.contains(QStringLiteral("outra-janela|Obra da outra janela")),
+              list.join(QStringLiteral("; ")));
+        m_celularUpsertPath = QStringLiteral("/v1/celular-admin/obras/");
+        m_celularRegisterUnsupported = false;
+        m_celularRegisterNotice.clear();
+        emit celularChanged();
+        // O PUT da rede de casa falha (cérebro fora do ar): a caixa tem de continuar no estado de verdade (desligada).
+        const QString realUrl = m_brainUrl;
+        m_brainUrl = QStringLiteral("http://127.0.0.1:9");
+        m_celularStatus.clear();
+        setCelularRedeLocal(true);
+        m_brainUrl = realUrl;   // o pedido já saiu para o endereço de mentira
+    } break;
+    case 13:
+        if (waitFor(!m_celularStatus.isEmpty(), 20)) {
+            return;
+        }
+        check(QStringLiteral("PUT da rede de casa que falha: a tela diz o que houve"), m_celularStatus.contains(QStringLiteral("cérebro")), m_celularStatus);
+        check(QStringLiteral("PUT da rede de casa que falha: a caixa continua desligada (a propriedade que ela mostra)"), !celularRedeLocal());
+        break;
+    case 14:
         if (waitFor(m_celularServerKnown, 20)) {
             return;
         }
         check(QStringLiteral("a rede de casa começa desligada"), !m_celularRede);
         setCelularRedeLocal(true);
         break;
-    case 8:
+    case 15:
         if (waitFor(m_celularRede, 20)) {
             return;
         }
         check(QStringLiteral("ligar a rede de casa vale na tela"), m_celularRede, m_celularStatus);
         call(QStringLiteral("rede1"), "GET", QStringLiteral("/v1/celular-admin/pareamento"), QJsonObject());
         break;
-    case 9:
+    case 16:
         if (waitFor(done(QStringLiteral("rede1")), 20)) {
             return;
         }
@@ -380,21 +430,21 @@ void AtelierBridge::autotestCelularStep(const INotationPtr&)
         check(QStringLiteral("a tela avisa que vale na próxima abertura do servidor"), m_celularStatus.contains(QStringLiteral("próxima vez")), m_celularStatus);
         setCelularRedeLocal(false);
         break;
-    case 10:
+    case 17:
         if (waitFor(!m_celularRede, 20)) {
             return;
         }
         check(QStringLiteral("desligar a rede de casa vale na tela"), !m_celularRede);
         call(QStringLiteral("rede2"), "GET", QStringLiteral("/v1/celular-admin/pareamento"), QJsonObject());
         break;
-    case 11:
+    case 18:
         if (waitFor(done(QStringLiteral("rede2")), 20)) {
             return;
         }
         check(QStringLiteral("o cérebro guardou rede_local desligada"), !jsonOfRes(QStringLiteral("rede2")).value("rede_local").toBool());
         refreshCelular();
         break;
-    case 12: {
+    case 19: {
         const bool expected = qEnvironmentVariableIsSet("ATELIER_AUTOTEST_CELULAR_SERVIDOR");
         if (waitFor(m_celularServerKnown && m_celularServerOn == expected, 20)) {
             return;
@@ -409,7 +459,7 @@ void AtelierBridge::autotestCelularStep(const INotationPtr&)
         m_autotestMemo.remove(QStringLiteral("navegador"));
         openCelularPairing();
     } break;
-    case 13: {
+    case 20: {
         const QString url = m_autotestMemo.value(QStringLiteral("navegador")).toString();
         check(QStringLiteral("Parear o celular abre a página de pareamento do cérebro"), url == m_brainUrl + QStringLiteral("/celular/parear"), url);
         finish();

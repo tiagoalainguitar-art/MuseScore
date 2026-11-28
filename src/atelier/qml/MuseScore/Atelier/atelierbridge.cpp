@@ -184,6 +184,8 @@ void AtelierBridge::setConnected(bool connected, const QString& model)
         refreshIdeas();
         refreshBackups();
         m_celularRegistered.clear();   // o cérebro pode ter sido trocado: registra a obra aberta de novo
+        m_celularRegisterUnsupported = false;
+        m_celularRegisterNotice.clear();
         registerCelularWork();
     }
 }

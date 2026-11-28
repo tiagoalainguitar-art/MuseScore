@@ -167,7 +167,7 @@ public:
     bool celularServidorLigado() const { return m_celularServerOn; }
     QString celularServidor() const;
     QString celularObra() const;
-    QString celularNotice() const { return m_celularNotice; }
+    QString celularNotice() const;
     QString celularStatus() const { return m_celularStatus; }
     int testTab() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_ABA") ? qEnvironmentVariableIntValue("ATELIER_AUTOTEST_ABA") : -1; }
     int testWidth() const { return qEnvironmentVariableIntValue("ATELIER_AUTOTEST_LARGURA"); }
@@ -495,6 +495,9 @@ private:
     bool m_celularServerKnown = false;   // já conferido (senão: "conferindo...")
     int m_celularPort = 0;
     QString m_celularNotice;
+    QString m_celularRegisterNotice;     // o cérebro não sabe registrar uma obra só (versão antiga): fica avisado, sem tentar de novo
+    bool m_celularRegisterUnsupported = false;
+    QString m_celularUpsertPath = QStringLiteral("/v1/celular-admin/obras/");   // + id da obra (só o teste automático muda)
     QString m_celularStatus;
     QString m_celularRegistered;         // id e título (separados por quebra de linha) da última obra registrada com sucesso; vazio: nenhuma
     QString m_celularRegisteredTitle;
