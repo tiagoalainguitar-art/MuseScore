@@ -25,11 +25,13 @@
 
 #include "engraving/dom/chord.h"
 #include "engraving/dom/engravingitem.h"
+#include "engraving/dom/instrtemplate.h"
 #include "engraving/dom/masterscore.h"
 #include "engraving/dom/measure.h"
 #include "engraving/dom/note.h"
 #include "engraving/dom/part.h"
 #include "engraving/dom/score.h"
+#include "engraving/dom/scoreorder.h"
 #include "engraving/dom/segment.h"
 #include "engraving/dom/select.h"
 #include "engraving/dom/staff.h"
@@ -58,6 +60,10 @@ const QString SELECT_MESSAGE = QObject::tr("Selecione pelo menos um compasso com
 const muse::String WORK_ID_TAG = u"atelierId";
 const QString MODE_ORCHESTRATE = QStringLiteral("orquestrar");
 const QString MODE_EDIT = QStringLiteral("editar");
+
+//! A ordem de pautas "Orquestra" do MuseScore (share/instruments/orders.xml) e a família dos pianos.
+const muse::String ORCHESTRAL_ORDER_ID = u"orchestra";
+const muse::String KEYBOARDS_FAMILY_ID = u"keyboards";
 const char* const SETTINGS_FORMATION = "atelier/formation";
 
 QString encoded(const QString& text)
@@ -113,6 +119,16 @@ std::vector<Note*> notesOf(Segment* segment, track_idx_t firstTrack, track_idx_t
         }
     }
     return notes;
+}
+
+//! Os ids dos instrumentos das pautas, de cima para baixo (só para o teste automático).
+QString partOrderText(const INotationPtr& notation)
+{
+    QStringList ids;
+    for (const Part* part : notation->elements()->msScore()->parts()) {
+        ids.append(part->instrument()->id().toQString());
+    }
+    return ids.join(QStringLiteral(", "));
 }
 }
 
@@ -525,6 +541,7 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
     m_applying = true;
 
     bool ok = true;
+    bool createdStaff = false;
     Part* lastAdded = nullptr;
     for (const QJsonValue& value : operations) {
         const QJsonObject op = value.toObject();
@@ -536,6 +553,7 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
                 ok = false;
                 break;
             }
+            createdStaff = true;
         } else if (kind == QLatin1String("replace_region")) {
             Part* target = lastAdded;
             const QRegularExpressionMatch match = tokenPattern.match(op.value(QStringLiteral("part")).toString());
@@ -571,6 +589,12 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
         }
     }
 
+    // Pautas novas: depois de resolver todos os destinos (os "pN" valem para as posições de antes), põe tudo na
+    // ordem orquestral, com os pianos embaixo. Sem pautas novas, o arranjo do compositor fica como está.
+    if (ok && createdStaff) {
+        ok = reorderParts(notation, error);
+    }
+
     if (ok) {
         // Tudo vira UMA ação de desfazer (Ctrl+Z desfaz a proposta inteira).
         undo->mergeCommands(startIdx);
@@ -589,6 +613,59 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
         setHasProposal(true);
     }
     return ok;
+}
+
+bool AtelierBridge::reorderParts(const INotationPtr& notation, QString& error)
+{
+    Score* score = notation->elements()->msScore();
+    const ScoreOrder& orchestral = instrumentsRepository()->order(ORCHESTRAL_ORDER_ID);
+    if (!orchestral.isValid()) {
+        error = tr("Não achei a ordem orquestral do MuseScore.");
+        return false;
+    }
+
+    // Cada pauta ganha a posição da ordem orquestral; os teclados (piano) vão para o fim. A ordenação é estável:
+    // pautas do mesmo instrumento, e os pianos entre si, mantêm a ordem que já tinham.
+    struct Entry {
+        const Part* part;
+        bool keyboard;
+        int index;
+    };
+    std::vector<Entry> entries;
+    for (const Part* part : score->parts()) {
+        const muse::String instrumentId = part->instrument()->id();
+        const InstrumentTemplate& instrumentTemplate = instrumentsRepository()->instrumentTemplate(instrumentId);
+        const bool keyboard = instrumentTemplate.familyId() == KEYBOARDS_FAMILY_ID
+                              || instrumentId == u"piano" || instrumentId == u"grand-piano";
+        entries.push_back({ part, keyboard, orchestral.instrumentSortingIndex(instrumentId, part->soloist()) });
+    }
+
+    std::vector<Entry> sorted = entries;
+    std::stable_sort(sorted.begin(), sorted.end(), [](const Entry& a, const Entry& b) {
+        return a.keyboard != b.keyboard ? b.keyboard : a.index < b.index;
+    });
+
+    const bool alreadySorted = std::equal(entries.begin(), entries.end(), sorted.begin(),
+                                          [](const Entry& a, const Entry& b) { return a.part == b.part; });
+    if (alreadySorted) {
+        return true;
+    }
+
+    PartInstrumentList list;
+    for (const Entry& entry : sorted) {
+        PartInstrument existing;
+        existing.partId = entry.part->id();
+        existing.isExistingPart = true;
+        existing.isSoloist = entry.part->soloist();
+        list.push_back(existing);
+    }
+    notation->parts()->setParts(list, orchestral);
+
+    if (score->parts().size() != entries.size()) {
+        error = tr("Não consegui pôr as pautas na ordem orquestral.");
+        return false;
+    }
+    return true;
 }
 
 Part* AtelierBridge::addPart(const INotationPtr& notation, const QString& museScoreInstrumentId, QString& error)
@@ -1515,6 +1592,58 @@ void AtelierBridge::autotestStep()
     const QString mode = qEnvironmentVariable("ATELIER_AUTOTEST_MODE");
     if (mode == QLatin1String("chat") || mode == QLatin1String("chatverify")) {
         autotestChatStep(notation);
+        return;
+    }
+    if (mode == QLatin1String("ordem")) {
+        // Pautas novas entram na ordem orquestral, pianos embaixo (use com um cérebro de mentira que
+        // devolve add_part de violino, flauta e trompa; o pedido "semnovas" devolve só uma troca de compassos).
+        if (m_busy && ++m_autotestWaitTicks < 600) {
+            return;
+        }
+        m_autotestWaitTicks = 0;
+        const auto order = [&notation]() { return QStringLiteral("ordem=[") + partOrderText(notation) + QStringLiteral("] "); };
+        switch (m_autotestStep++) {
+        case 0:
+            autotestLog(QStringLiteral("O0 inicio:           ") + order() + autotestSnapshot());
+            autotestSelect(notation);
+            break;
+        case 1: setCommand(QStringLiteral("ordem")); sendSelection(); break;
+        case 2:
+            autotestLog(QStringLiteral("O1 apos aplicar:     ") + order() + autotestSnapshot());
+            rejectProposal();
+            break;
+        case 3:
+            autotestLog(QStringLiteral("O2 apos rejeitar:    ") + order() + autotestSnapshot());
+            autotestSelect(notation);
+            sendSelection();
+            break;
+        case 4:
+            autotestLog(QStringLiteral("O3 apos reenviar:    ") + order() + autotestSnapshot());
+            acceptProposal();
+            break;
+        case 5:
+            autotestLog(QStringLiteral("O4 apos aceitar:     ") + order() + autotestSnapshot());
+            notation->interaction()->undo();
+            break;
+        case 6: {
+            autotestLog(QStringLiteral("O5 apos 1 Ctrl+Z:    ") + order() + autotestSnapshot());
+            // Pautas postas à mão fora de ordem: uma proposta que não cria pautas não pode reordenar.
+            QString addError;
+            m_applying = true;
+            addPart(notation, QStringLiteral("violin"), addError);
+            addPart(notation, QStringLiteral("flute"), addError);
+            m_applying = false;
+            autotestLog(QStringLiteral("O6 pautas a mao:     ") + order() + autotestSnapshot() + addError);
+            autotestSelect(notation);
+        } break;
+        case 7: setCommand(QStringLiteral("semnovas")); sendSelection(); break;
+        case 8:
+            autotestLog(QStringLiteral("O7 sem pautas novas: ") + order() + autotestSnapshot());
+            autotestLog(QStringLiteral("=== teste automatico terminou ==="));
+            m_autotestTimer.stop();
+            break;
+        default: m_autotestTimer.stop(); break;
+        }
         return;
     }
     if (mode == QLatin1String("cancel")) {

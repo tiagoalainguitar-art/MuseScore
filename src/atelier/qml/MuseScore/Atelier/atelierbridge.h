@@ -158,6 +158,7 @@ private:
 
     // aplicação da proposta
     bool applyProposal(const notation::INotationPtr& notation, const QJsonObject& proposal, QString& error);
+    bool reorderParts(const notation::INotationPtr& notation, QString& error);
     mu::engraving::Part* addPart(const notation::INotationPtr& notation, const QString& museScoreInstrumentId, QString& error);
     bool replaceRegion(const notation::INotationPtr& notation, mu::engraving::Part* part, int firstIdx, int lastIdx,
                        const QByteArray& musicXml, QString& error);
