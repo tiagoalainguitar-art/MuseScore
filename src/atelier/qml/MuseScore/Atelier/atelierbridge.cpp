@@ -60,6 +60,7 @@ const muse::draw::Color PROPOSAL_COLOR(0xC0, 0x39, 0x2B);
 
 const QString SELECT_MESSAGE = QObject::tr("Selecione pelo menos um compasso com notas.");
 
+const QString MANUAL_BACKUP_REASON = QStringLiteral("a pedido do compositor");   // o motivo do botão "Fazer backup agora"
 const QString MODE_ORCHESTRATE = QStringLiteral("orquestrar");
 const QString MODE_EDIT = QStringLiteral("editar");
 
@@ -227,6 +228,9 @@ AtelierBridge::AtelierBridge(QObject* parent)
     // O backup automático (relógio de 10 minutos, "proposta aceita", ganchos de fechar) é do serviço AtelierBackup, que
     // vive com o programa e não com este painel. Aqui só se acompanha o que ele faz, para atualizar a aba Backups.
     backup()->backupsChanged().onNotify(this, [this]() { onBackupFinished(); });
+    if (!backup()->lastFailure().isEmpty()) {   // um backup automático falhou com o painel fechado: avisa ao abrir
+        m_backupsStatus = tr("O último backup não foi feito: %1").arg(backup()->lastFailure());
+    }
 
     if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST")) {
         QTimer::singleShot(12000, this, &AtelierBridge::startAutotest);
@@ -1234,13 +1238,23 @@ void AtelierBridge::setApplying(bool applying)
 void AtelierBridge::onBackupFinished()
 {
     refreshBackups();
-    if (!m_backupBusy) {
+    const QString failure = backup()->lastFailure();
+    if (m_backupBusy) {
+        // O pedido do botão pode ter ficado na fila atrás de um backup automático: só termina quando um backup que o cobre termina.
+        if (!backup()->lastFinishedReasons().contains(MANUAL_BACKUP_REASON)) {
+            return;
+        }
+        m_backupBusy = false;
+        emit backupBusyChanged();
+        setBackupsStatus(failure.isEmpty() ? tr("Backup feito.") : failure);
         return;
     }
-    m_backupBusy = false;
-    emit backupBusyChanged();
-    setBackupsStatus(backup()->backupsDone() > m_backupsBeforeManual ? tr("Backup feito.")
-                                                                      : backup()->lastFailure());
+    // Backup automático: se falhou, a pessoa precisa saber (aba Backups); se deu certo, o aviso antigo some.
+    if (!failure.isEmpty()) {
+        setBackupsStatus(tr("O último backup não foi feito: %1").arg(failure));
+    } else if (m_backupsStatus.startsWith(tr("O último backup não foi feito"))) {
+        setBackupsStatus(QString());
+    }
 }
 
 // ------------------------------------------------------------------ ideias, backups e pastas
@@ -1429,6 +1443,7 @@ void AtelierBridge::createIdea(const QString& text)
     }
     QJsonObject body { { "text", idea } };
     if (!m_workId.isEmpty()) {
+        backup()->ensureWorkIdSaved();   // a ideia fica ligada ao id: ele tem de ir para o arquivo da obra
         body.insert(QStringLiteral("work_id"), m_workId);
     }
     callApi("POST", QStringLiteral("/v1/ideas"), jsonOf(body), [this](int status, const QJsonDocument& json) {
@@ -1484,25 +1499,45 @@ void AtelierBridge::refreshBackups()
         }
         return;
     }
-    callApi("GET", QStringLiteral("/v1/backup?work=") + encoded(work), QJsonDocument(), [this, work](int status, const QJsonDocument& json) {
+    // O arquivo da obra vai junto: cópias feitas quando a obra tinha outra identidade (um id que nunca foi salvo) ainda aparecem.
+    project::INotationProjectPtr project = globalContext()->currentProject();
+    const QString filePath = project ? project->path().toQString() : QString();
+    const QString pathPart = QFileInfo(filePath).isAbsolute() ? QStringLiteral("&path=") + encoded(QDir::toNativeSeparators(filePath)) : QString();
+    callApi("GET", QStringLiteral("/v1/backup?work=") + encoded(work) + pathPart, QJsonDocument(), [this, work](int status, const QJsonDocument& json) {
         if (work != m_workId) {
             return;
         }
         QString notice;
+        QString info;
         QVariantList list;
         if (status != 200) {
             notice = apiError(status, json);
         } else {
             notice = json.object().value(QStringLiteral("mensagem")).toString();
-            for (const QJsonValue& value : json.object().value(QStringLiteral("copias")).toArray()) {
-                const QJsonObject c = value.toObject();
-                list.append(QVariantMap { { "id", c.value(QStringLiteral("id")).toString() },
-                                          { "title", c.value(QStringLiteral("title")).toString() },
-                                          { "reason", c.value(QStringLiteral("reason")).toString() },
-                                          { "created", dayAndTime(c.value(QStringLiteral("created")).toString()) },
-                                          { "size", sizeText(static_cast<qint64>(c.value(QStringLiteral("size")).toDouble())) },
-                                          { "file", c.value(QStringLiteral("file")).toString() } });
+            const auto add = [&list](const QJsonArray& copies, bool previous) {
+                for (const QJsonValue& value : copies) {
+                    const QJsonObject c = value.toObject();
+                    list.append(QVariantMap { { "id", c.value(QStringLiteral("id")).toString() },
+                                              { "title", c.value(QStringLiteral("title")).toString() },
+                                              { "reason", c.value(QStringLiteral("reason")).toString() },
+                                              { "created", dayAndTime(c.value(QStringLiteral("created")).toString()) },
+                                              { "size", sizeText(static_cast<qint64>(c.value(QStringLiteral("size")).toDouble())) },
+                                              { "file", c.value(QStringLiteral("file")).toString() },
+                                              { "sourceFile", c.value(QStringLiteral("source_file")).toString() },
+                                              { "previous", previous } });
+                }
+            };
+            add(json.object().value(QStringLiteral("copias")).toArray(), false);
+            const QJsonArray previous = json.object().value(QStringLiteral("anteriores")).toArray();
+            add(previous, true);
+            if (!previous.isEmpty()) {
+                info = tr("As cópias marcadas \"sessão anterior\" são de uma vez em que esta obra tinha outra identidade (ela não foi salva depois de ganhar uma). "
+                          "Restaurar funciona igual.");
             }
+        }
+        if (info != m_backupsInfo) {
+            m_backupsInfo = info;
+            emit backupsInfoChanged();
         }
         if (notice != m_backupsNotice) {
             m_backupsNotice = notice;
@@ -1526,9 +1561,8 @@ void AtelierBridge::backupFromPanel()
     }
     m_backupBusy = true;
     emit backupBusyChanged();
-    m_backupsBeforeManual = backup()->backupsDone();
     setBackupsStatus(tr("Fazendo o backup..."));
-    backup()->backupNow(tr("a pedido do compositor"));
+    backup()->backupNow(MANUAL_BACKUP_REASON);
 }
 
 //! Onde a cópia restaurada é criada: ao lado do arquivo da obra (se ele existe) ou, sem arquivo, em Documentos/Atelier.
@@ -1616,8 +1650,7 @@ void AtelierBridge::updateWork()
 {
     // A identidade da obra mora dentro do arquivo (etiqueta da partitura): sobrevive a renomear e mover.
     // Quem cria o id, se a obra ainda não tem, é o serviço de backup (que vive com o programa).
-    bool created = false;
-    const QString id = backup()->ensureWorkId(&created);
+    const QString id = backup()->ensureWorkId();
 
     updateWorkSaved();
     if (id == m_workId) {
@@ -1625,7 +1658,6 @@ void AtelierBridge::updateWork()
     }
 
     m_workId = id;
-    m_workIdUnpersisted = created;
     m_messages.clear();
     m_decisions.clear();
     setNotebookNotice(QString());
@@ -1646,6 +1678,15 @@ void AtelierBridge::updateWorkSaved()
         m_workSaved = saved;
         emit workSavedChanged();
     }
+
+    // Cópia restaurada ("Título (restaurada 2026-11-27 23h39).mscz"): tem o mesmo atelierId da obra original.
+    static const QRegularExpression restoredName(QStringLiteral("\\(restaurada \\d{4}-\\d{2}-\\d{2} \\d{2}h\\d{2}( \\(\\d+\\))?\\)\\.mscz$"));
+    const bool restored = project && !project->path().empty() && restoredName.match(project->path().toQString()).hasMatch();
+    const QString note = restored ? tr("Cópia restaurada: divide o caderno e os backups com a obra original.") : QString();
+    if (note != m_restoredNote) {
+        m_restoredNote = note;
+        emit restoredNoteChanged();
+    }
 }
 
 void AtelierBridge::setNotebookNotice(const QString& text)
@@ -1659,17 +1700,8 @@ void AtelierBridge::setNotebookNotice(const QString& text)
 
 void AtelierBridge::noteNotebookWrite()
 {
-    // O id foi criado agora e só existe na memória: marca a obra como alterada para o MuseScore
-    // oferecer salvar (é o arquivo que guarda o id).
-    if (!m_workIdUnpersisted) {
-        return;
-    }
-    m_workIdUnpersisted = false;
-    backup()->workIdPersisted(m_workId);
-    project::INotationProjectPtr project = globalContext()->currentProject();
-    if (project) {
-        project->markAsUnsaved();
-    }
+    // Se o id só existe na memória, a obra passa a "modificada" para o MuseScore oferecer salvar (é o arquivo que guarda o id).
+    backup()->ensureWorkIdSaved();
 }
 
 QVariantList AtelierBridge::messages() const
@@ -2628,6 +2660,91 @@ void AtelierBridge::autotestAbasStep(const INotationPtr& notation)
     }
 }
 
+//! Modos "semid" e "semidverify" (obra que ganhou um id e nunca o salvou). Rodam um depois do outro com o mesmo ATELIER_DADOS.
+//! semid: grava a obra SEM a etiqueta `atelierId` (como uma obra antiga), faz um backup (o id só existe na memória) e confere
+//! que a obra passou a "modificada" (o MuseScore vai oferecer salvar); NÃO salva, como quem escolhe "Não salvar".
+//! semidverify: abre o mesmo arquivo (agora com um id novo) e confere que o backup da sessão anterior continua na lista,
+//! achado pelo caminho do arquivo e marcado como "sessão anterior".
+void AtelierBridge::autotestSemIdStep(const INotationPtr&)
+{
+    static const QString mode = qEnvironmentVariable("ATELIER_AUTOTEST_MODE");
+    const auto yesNo = [](bool value) { return value ? QStringLiteral("sim") : QStringLiteral("nao"); };
+    const auto finish = [this]() {
+        autotestLog(QStringLiteral("=== teste automatico terminou ==="));
+        m_autotestTimer.stop();
+    };
+    static int waited = 0;
+    const auto waitFor = [this](bool done, int maxTicks) {
+        if (!done && ++waited < maxTicks) {
+            --m_autotestStep;
+            return true;
+        }
+        waited = 0;
+        return false;
+    };
+    const auto listText = [this]() {
+        QStringList items;
+        for (const QVariant& v : m_backups) {
+            const QVariantMap c = v.toMap();
+            items.append((c.value("previous").toBool() ? QStringLiteral("anterior:") : QStringLiteral("atual:")) + c.value("sourceFile").toString()
+                         + QStringLiteral("/") + c.value("reason").toString());
+        }
+        return QStringLiteral("[") + items.join(QStringLiteral("; ")) + QStringLiteral("]");
+    };
+    project::INotationProjectPtr project = globalContext()->currentProject();
+    const QString savePath = qEnvironmentVariable("ATELIER_AUTOTEST_SAVE");
+
+    if (mode == QLatin1String("semidverify")) {
+        switch (m_autotestStep++) {
+        case 0:
+            if (waitFor(!m_workId.isEmpty(), 20)) {
+                return;
+            }
+            refreshBackups();
+            break;
+        case 1:
+            if (waitFor(!m_backups.isEmpty(), 20)) {
+                return;
+            }
+            autotestLog(QStringLiteral("S2 obra reaberta:    idNovo=") + m_workId + QStringLiteral(" copias=") + QString::number(m_backups.size()) + QStringLiteral(" ")
+                        + listText() + QStringLiteral(" nota=[") + m_backupsInfo.left(60) + QStringLiteral("]"));
+            finish();
+            break;
+        default: m_autotestTimer.stop(); break;
+        }
+        return;
+    }
+
+    switch (m_autotestStep++) {
+    case 0: {
+        if (MasterScore* masterScore = globalContext()->currentMasterNotation() ? globalContext()->currentMasterNotation()->masterScore() : nullptr) {
+            masterScore->setMetaTag(u"workTitle", u"Obra antiga sem identidade");
+            masterScore->setMetaTag(u"atelierId", u"");   // como uma obra criada antes do Atelier
+        }
+        if (!savePath.isEmpty() && project) {
+            const muse::Ret ret = project->save(muse::io::path_t(savePath), project::SaveMode::SaveAs, false);
+            autotestLog(QStringLiteral("S0 obra salva sem id: ") + savePath + QStringLiteral(" ok=") + yesNo(ret.success()));
+        }
+        updateWork();   // a obra não tem id no arquivo: nasce um na memória
+        autotestLog(QStringLiteral("S0 inicio:           idNaMemoria=") + m_workId + QStringLiteral(" modificada=") + yesNo(project && project->needSave().val));
+    } break;
+    case 1:
+        backup()->backupNow(QStringLiteral("proposta aceita"));   // começa agora...
+        backupFromPanel();                                         // ...e o do botão fica na fila atrás dele (tem de rodar também)
+        break;
+    case 2:
+        if (waitFor(m_backups.size() >= 2 && !m_backupBusy, 30)) {
+            return;
+        }
+        autotestLog(QStringLiteral("S1 backups feitos:   id=") + m_workId + QStringLiteral(" copias=") + QString::number(m_backups.size()) + QStringLiteral(" ") + listText()
+                    + QStringLiteral(" modificada=") + yesNo(project && project->needSave().val) + QStringLiteral(" (esperado sim: o id so existe na memoria)")
+                    + QStringLiteral(" status=[") + m_backupsStatus + QStringLiteral("]"));
+        finish();   // não salva: é o "Não salvar"; o script mata o programa
+        break;
+    default: m_autotestTimer.stop(); break;
+    }
+}
+
 void AtelierBridge::autotestStep()
 {
     INotationPtr notation = globalContext()->currentNotation();
@@ -2647,6 +2764,10 @@ void AtelierBridge::autotestStep()
     }
     if (mode == QLatin1String("abas") || mode == QLatin1String("abasverify")) {
         autotestAbasStep(notation);
+        return;
+    }
+    if (mode == QLatin1String("semid") || mode == QLatin1String("semidverify")) {
+        autotestSemIdStep(notation);
         return;
     }
     if (mode == QLatin1String("learning")) {

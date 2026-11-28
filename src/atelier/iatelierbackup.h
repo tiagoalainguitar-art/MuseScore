@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 
 #include "async/notification.h"
 #include "modularity/imoduleinterface.h"
@@ -21,9 +22,11 @@ public:
     virtual ~IAtelierBackup() = default;
 
     //! A identidade da obra aberta (`atelierId`, guardada dentro do arquivo). Cria uma na memória se a obra ainda não tem.
-    //! `created` fica verdadeiro enquanto o id só existe na memória (ainda não passou por `workIdPersisted`).
-    virtual QString ensureWorkId(bool* created = nullptr) = 0;
-    virtual void workIdPersisted(const QString& workId) = 0;
+    virtual QString ensureWorkId() = 0;
+    //! Quem usa o id para guardar algo fora do arquivo (backup, ideia, caderno) chama isto: se o id ainda só existe na memória,
+    //! a obra é marcada como modificada, para o MuseScore oferecer salvar (é o arquivo que guarda o id). Salvar a obra também
+    //! passa a valer. Sem isto, "Não salvar" deixava backups e ideias presos a um id que nunca mais existe.
+    virtual void ensureWorkIdSaved() = 0;
 
     //! Pede um backup para daqui a pouco (nunca grava no meio de uma edição). `backupNow` grava já.
     virtual void requestBackup(const QString& reason) = 0;
@@ -33,6 +36,8 @@ public:
     virtual void setIgnoreChanges(bool ignore) = 0;
 
     virtual bool backupRunning() const = 0;
+    //! Os motivos que o último backup terminado cobria (pedidos que chegaram com outro em andamento entram no seguinte).
+    virtual QStringList lastFinishedReasons() const = 0;
     virtual int backupsDone() const = 0;   // quantos deram certo desde que o programa abriu
     virtual QString lastFailure() const = 0;   // por que o último backup não foi feito, em português simples (vazio se deu certo)
     virtual muse::async::Notification backupsChanged() const = 0;   // um backup terminou (deu certo ou não)

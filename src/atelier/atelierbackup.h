@@ -52,12 +52,13 @@ public:
     void init();     // liga relógio, ganchos de fechar e a vigia da obra (só no programa com janelas)
     void deinit();   // desliga tudo antes de o programa se desmontar
 
-    QString ensureWorkId(bool* created = nullptr) override;
-    void workIdPersisted(const QString& workId) override;
+    QString ensureWorkId() override;
+    void ensureWorkIdSaved() override;
     void requestBackup(const QString& reason) override;
     void backupNow(const QString& reason) override;
     void setIgnoreChanges(bool ignore) override { m_ignoreChanges = ignore; }
     bool backupRunning() const override { return m_running; }
+    QStringList lastFinishedReasons() const override { return m_lastFinishedReasons; }
     int backupsDone() const override { return m_done; }
     QString lastFailure() const override { return m_lastFailure; }
     muse::async::Notification backupsChanged() const override { return m_backupsChanged; }
@@ -76,6 +77,7 @@ private:
 
     void watchProject();
     void watchNotation();
+    void startBackup(const QStringList& reasons);
     void backupBeforeClosing();
     void finish(bool ok, const QString& text, const std::weak_ptr<project::INotationProject>& project, const QString& userText = QString());
     void note(const QString& line);
@@ -87,7 +89,9 @@ private:
     bool m_dirty = false;            // a obra mudou desde o último backup
     bool m_running = false;
     bool m_ignoreChanges = false;
-    QString m_queuedReason;          // pedido que chegou com outro backup em andamento
+    QStringList m_queuedReasons;     // pedidos que chegaram com outro backup em andamento (o seguinte cobre todos)
+    QStringList m_runningReasons;
+    QStringList m_lastFinishedReasons;
     QString m_lastNote;
     QString m_lastFailure;
     int m_done = 0;

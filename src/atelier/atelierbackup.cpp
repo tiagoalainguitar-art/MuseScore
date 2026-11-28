@@ -113,11 +113,8 @@ void AtelierBackup::deinit()
 
 // ------------------------------------------------------------------ identidade da obra
 
-QString AtelierBackup::ensureWorkId(bool* created)
+QString AtelierBackup::ensureWorkId()
 {
-    if (created) {
-        *created = false;
-    }
     IMasterNotationPtr master = globalContext()->currentMasterNotation();
     MasterScore* masterScore = master ? master->masterScore() : nullptr;
     if (!masterScore) {
@@ -130,15 +127,20 @@ QString AtelierBackup::ensureWorkId(bool* created)
         masterScore->setMetaTag(WORK_ID_TAG, muse::String::fromQString(id));
         m_unpersistedIds.insert(id);
     }
-    if (created) {
-        *created = m_unpersistedIds.contains(id);
-    }
     return id;
 }
 
-void AtelierBackup::workIdPersisted(const QString& workId)
+void AtelierBackup::ensureWorkIdSaved()
 {
-    m_unpersistedIds.remove(workId);
+    const QString id = ensureWorkId();
+    if (id.isEmpty() || !m_unpersistedIds.contains(id)) {
+        return;
+    }
+    m_unpersistedIds.remove(id);
+    project::INotationProjectPtr project = globalContext()->currentProject();
+    if (project) {
+        project->markAsUnsaved();   // o id só existe na memória: a obra passa a "modificada" para o MuseScore oferecer salvar
+    }
 }
 
 // ------------------------------------------------------------------ o que a obra mudou
@@ -148,13 +150,21 @@ void AtelierBackup::watchProject()
     project::INotationProjectPtr old = m_watchedProject.lock();
     if (old) {
         old->needSave().notification.disconnect(this);
+        old->saveComplited().disconnect(this);
     }
     project::INotationProjectPtr project = globalContext()->currentProject();
     m_watchedProject = project;
     if (project != old) {
         m_dirty = false;   // outra obra: ainda não mudou nada desde que foi aberta
+        m_queuedReasons.clear();   // um pedido na fila era da obra de antes (ex.: "proposta aceita"): não pode copiar a obra nova
     }
     if (project) {
+        // Salvar grava a identidade no arquivo: a partir daí ela não é mais "só da memória".
+        project->saveComplited().onReceive(this, [this](const muse::io::path_t&, project::SaveMode mode) {
+            if (mode == project::SaveMode::Save || mode == project::SaveMode::SaveAs) {
+                m_unpersistedIds.clear();
+            }
+        });
         // Mudanças que não passam pela pilha de desfazer também marcam a obra como "mudou desde o último backup".
         project->needSave().notification.onNotify(this, [this]() {
             project::INotationProjectPtr current = globalContext()->currentProject();
@@ -210,7 +220,7 @@ void AtelierBackup::note(const QString& line)
 void AtelierBackup::requestBackup(const QString& reason)
 {
     // Adiado: nunca grava a obra no meio de uma edição ou de uma notificação.
-    QTimer::singleShot(0, this, [this, reason]() { backupNow(reason); });
+    QTimer::singleShot(0, this, [this, reason]() { startBackup({ reason }); });
 }
 
 void AtelierBackup::backupBeforeClosing()
@@ -235,6 +245,7 @@ bool AtelierBackup::eventFilter(QObject* watched, QEvent* event)
 void AtelierBackup::finish(bool ok, const QString& text, const std::weak_ptr<project::INotationProject>& project, const QString& userText)
 {
     m_running = false;
+    m_lastFinishedReasons = std::exchange(m_runningReasons, QStringList());
     m_lastFailure = ok ? QString() : (userText.isEmpty() ? tr("Não consegui gravar a cópia da obra agora.") : userText);
     if (ok) {
         ++m_done;
@@ -247,27 +258,42 @@ void AtelierBackup::finish(bool ok, const QString& text, const std::weak_ptr<pro
         return;
     }
     m_backupsChanged.notify();
-    const QString queued = std::exchange(m_queuedReason, QString());
+    const QStringList queued = std::exchange(m_queuedReasons, QStringList());
     if (!queued.isEmpty()) {
-        requestBackup(queued);
+        QTimer::singleShot(0, this, [this, queued]() { startBackup(queued); });   // um backup só cobre todos os pedidos da fila
     }
 }
 
 void AtelierBackup::backupNow(const QString& reason)
 {
-    if (QCoreApplication::closingDown()) {
+    startBackup({ reason });
+}
+
+void AtelierBackup::startBackup(const QStringList& reasons)
+{
+    if (QCoreApplication::closingDown() || reasons.isEmpty()) {
         return;   // o programa está se desmontando: nada de rede nem de gravação
     }
     if (m_running) {
-        m_queuedReason = reason;   // um pedido só fica na fila: o backup seguinte já leva tudo o que mudou
+        for (const QString& reason : reasons) {   // a fila guarda todos os pedidos: o backup seguinte já leva tudo o que mudou
+            if (!m_queuedReasons.contains(reason)) {
+                m_queuedReasons.append(reason);
+            }
+        }
         return;
     }
+    const QString reason = reasons.first();
     project::INotationProjectPtr project = globalContext()->currentProject();
     IMasterNotationPtr master = globalContext()->currentMasterNotation();
     const QString workId = ensureWorkId();
     if (!project || !master || workId.isEmpty()) {
-        return;   // nenhuma obra aberta
+        // Nenhuma obra aberta: quem pediu (o botão do painel) precisa de uma resposta, nunca de silêncio.
+        m_lastFinishedReasons = reasons;
+        m_lastFailure = tr("Abra uma partitura primeiro.");
+        m_backupsChanged.notify();
+        return;
     }
+    ensureWorkIdSaved();   // o id vai para o backup e para o cérebro: a obra tem de guardá-lo no arquivo
 
     QString title = master->notation()->workTitle().trimmed();
     if (title.isEmpty()) {
@@ -275,9 +301,13 @@ void AtelierBackup::backupNow(const QString& reason)
     }
     const std::weak_ptr<project::INotationProject> weakProject = project;
     m_running = true;
+    m_runningReasons = reasons;
     m_dirty = false;   // o que a obra tem agora entra neste backup; se falhar, volta a ficar marcada
 
-    post(QStringLiteral("/v1/backup/prepare"), { { "work_id", workId }, { "title", title }, { "reason", reason } },
+    // O arquivo da obra entra no pedido: se a obra perder a identidade (id que nunca foi salvo), as cópias ainda se acham por ele.
+    const QString filePath = project->path().toQString();
+    const QString sourcePath = QFileInfo(filePath).isAbsolute() ? QDir::toNativeSeparators(filePath) : QString();
+    post(QStringLiteral("/v1/backup/prepare"), { { "work_id", workId }, { "title", title }, { "reason", reason }, { "source_path", sourcePath } },
          [this, weakProject](int status, const QJsonDocument& json) {
         const QString path = json.object().value(QStringLiteral("path")).toString();
         if (status != 200 || path.isEmpty()) {

@@ -18,7 +18,7 @@ Item {
 
     property var bridge: null
     property NavigationPanel navigationPanel: null
-    property int navigationRowStart: 40
+    property int navigationRowStart: 1000
 
     property string ideaText: ""
 
@@ -134,6 +134,51 @@ Item {
                 Layout.fillWidth: true
             }
 
+            // Nova ideia de texto
+            TextInputArea {
+                id: ideaInput
+
+                Layout.fillWidth: true
+                Layout.preferredHeight: 80
+
+                hint: qsTrc("atelier", "Nova ideia, em texto")
+                currentText: root.ideaText
+
+                navigation.panel: root.navigationPanel
+                navigation.row: root.navigationRowStart + 3
+
+                onTextChanged: function(newTextValue) {
+                    root.ideaText = newTextValue
+                }
+            }
+
+            FlatButton {
+                Layout.fillWidth: true
+
+                text: qsTrc("atelier", "Nova ideia de texto")
+                enabled: root.bridge && root.bridge.ideasFolder !== ""
+
+                navigation.panel: root.navigationPanel
+                navigation.row: root.navigationRowStart + 4
+
+                onClicked: root.bridge.createIdea(root.ideaText)
+            }
+
+            // Mensagem da última ação (guardou, arquivou, erro)
+            StyledTextLabel {
+                Layout.fillWidth: true
+
+                visible: root.bridge && root.bridge.ideasStatus !== ""
+                text: root.bridge ? root.bridge.ideasStatus : ""
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.WordWrap
+                maximumLineCount: 5
+            }
+
+            SeparatorLine {
+                Layout.fillWidth: true
+            }
+
             // A lista
             Repeater {
                 id: ideaList
@@ -227,52 +272,11 @@ Item {
                 Layout.fillWidth: true
 
                 visible: ideaList.count === 0
-                text: qsTrc("atelier", "Nenhuma ideia ainda. Escreva uma abaixo, ou grave uma nota de voz no celular e salve na pasta de ideias.")
+                text: qsTrc("atelier", "Nenhuma ideia ainda. Escreva uma acima, ou grave uma nota de voz no celular e salve na pasta de ideias.")
                 horizontalAlignment: Text.AlignLeft
                 wrapMode: Text.WordWrap
                 maximumLineCount: 5
                 opacity: 0.7
-            }
-
-            // Mensagem da última ação (guardou, arquivou, erro)
-            StyledTextLabel {
-                Layout.fillWidth: true
-
-                visible: root.bridge && root.bridge.ideasStatus !== ""
-                text: root.bridge ? root.bridge.ideasStatus : ""
-                horizontalAlignment: Text.AlignLeft
-                wrapMode: Text.WordWrap
-                maximumLineCount: 5
-            }
-
-            // Nova ideia de texto
-            TextInputArea {
-                id: ideaInput
-
-                Layout.fillWidth: true
-                Layout.preferredHeight: 80
-
-                hint: qsTrc("atelier", "Nova ideia, em texto")
-                currentText: root.ideaText
-
-                navigation.panel: root.navigationPanel
-                navigation.row: root.navigationRowStart + 3
-
-                onTextChanged: function(newTextValue) {
-                    root.ideaText = newTextValue
-                }
-            }
-
-            FlatButton {
-                Layout.fillWidth: true
-
-                text: qsTrc("atelier", "Nova ideia de texto")
-                enabled: root.bridge && root.bridge.ideasFolder !== ""
-
-                navigation.panel: root.navigationPanel
-                navigation.row: root.navigationRowStart + 4
-
-                onClicked: root.bridge.createIdea(root.ideaText)
             }
         }
     }

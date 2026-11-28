@@ -83,6 +83,8 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     Q_PROPERTY(QString backupsNotice READ backupsNotice NOTIFY backupsNoticeChanged)
     Q_PROPERTY(QString backupsStatus READ backupsStatus NOTIFY backupsStatusChanged)
     Q_PROPERTY(bool backupBusy READ backupBusy NOTIFY backupBusyChanged)
+    Q_PROPERTY(QString backupsInfo READ backupsInfo NOTIFY backupsInfoChanged)
+    Q_PROPERTY(QString restoredNote READ restoredNote NOTIFY restoredNoteChanged)
 
     // só para o teste automático: ATELIER_AUTOTEST_ABA (aba aberta ao ligar) e ATELIER_AUTOTEST_LARGURA (painel mais estreito)
     Q_PROPERTY(int testTab READ testTab CONSTANT)
@@ -134,6 +136,8 @@ public:
     QString backupsNotice() const { return m_backupsNotice; }
     QString backupsStatus() const { return m_backupsStatus; }
     bool backupBusy() const { return m_backupBusy; }
+    QString backupsInfo() const { return m_backupsInfo; }
+    QString restoredNote() const { return m_restoredNote; }
     int testTab() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_ABA") ? qEnvironmentVariableIntValue("ATELIER_AUTOTEST_ABA") : -1; }
     int testWidth() const { return qEnvironmentVariableIntValue("ATELIER_AUTOTEST_LARGURA"); }
 
@@ -203,6 +207,8 @@ signals:
     void backupsNoticeChanged();
     void backupsStatusChanged();
     void backupBusyChanged();
+    void backupsInfoChanged();
+    void restoredNoteChanged();
     void ideaCreated();      // a ideia foi guardada (a tela pode limpar o campo)
     void ideaSentToChat();   // o painel pode mostrar a aba Chat
 
@@ -265,6 +271,7 @@ private:
     void startAutotest();
     void autotestBackupStep(const notation::INotationPtr& notation);
     void autotestAbasStep(const notation::INotationPtr& notation);
+    void autotestSemIdStep(const notation::INotationPtr& notation);
     void autotestStep();
     void autotestSelect(const notation::INotationPtr& notation);
     void autotestLog(const QString& line);
@@ -332,7 +339,8 @@ private:
     QString m_backupsNotice;
     QString m_backupsStatus;
     bool m_backupBusy = false;           // "Fazer backup agora" em andamento
-    int m_backupsBeforeManual = 0;       // quantas cópias havia quando o botão foi apertado
+    QString m_backupsInfo;               // nota neutra da aba Backups (cópias de uma sessão anterior)
+    QString m_restoredNote;              // a obra aberta é uma cópia restaurada
     QString m_restoredPath;              // a última cópia restaurada (só para o teste automático)
 
     // obra e caderno
@@ -340,7 +348,6 @@ private:
     bool m_instrumentsLoading = false;
     bool m_usageLoading = false;
     bool m_workSaved = true;
-    bool m_workIdUnpersisted = false;   // o id acabou de ser criado e ainda não está no arquivo da obra
     QString m_pendingCommand;           // pedido enviado e ainda sem resposta (aparece no chat)
     QString m_lastProposalId;
     QString m_lastExplanation;

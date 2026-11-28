@@ -104,6 +104,18 @@ Item {
             maximumLineCount: 3
         }
 
+        // Cópia restaurada: divide o caderno e os backups com a obra original
+        StyledTextLabel {
+            Layout.fillWidth: true
+
+            visible: atelierBridge.restoredNote !== ""
+            text: atelierBridge.restoredNote
+            font: ui.theme.bodyBoldFont
+            horizontalAlignment: Text.AlignLeft
+            wrapMode: Text.WordWrap
+            maximumLineCount: 3
+        }
+
         SeparatorLine {
             Layout.fillWidth: true
         }
@@ -192,13 +204,13 @@ Item {
             IdeasView {
                 bridge: atelierBridge
                 navigationPanel: navPanel
-                navigationRowStart: 40
+                navigationRowStart: 1000
             }
 
             BackupsView {
                 bridge: atelierBridge
                 navigationPanel: navPanel
-                navigationRowStart: 60
+                navigationRowStart: 5000
             }
         }
 
@@ -218,7 +230,7 @@ Item {
                 enabled: atelierBridge.hasProposal
 
                 navigation.panel: navPanel
-                navigation.row: 100
+                navigation.row: 10000
                 navigation.column: 0
 
                 onClicked: atelierBridge.acceptProposal()
@@ -231,7 +243,7 @@ Item {
                 enabled: atelierBridge.hasProposal
 
                 navigation.panel: navPanel
-                navigation.row: 100
+                navigation.row: 10000
                 navigation.column: 1
 
                 onClicked: atelierBridge.rejectProposal()

@@ -18,7 +18,7 @@ Item {
 
     property var bridge: null
     property NavigationPanel navigationPanel: null
-    property int navigationRowStart: 60
+    property int navigationRowStart: 5000
 
     onVisibleChanged: {
         if (visible && root.bridge) {
@@ -147,6 +147,17 @@ Item {
                 maximumLineCount: 5
             }
 
+            StyledTextLabel {
+                Layout.fillWidth: true
+
+                visible: root.bridge && root.bridge.backupsInfo !== ""
+                text: root.bridge ? root.bridge.backupsInfo : ""
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.WordWrap
+                maximumLineCount: 6
+                opacity: 0.7
+            }
+
             SeparatorLine {
                 Layout.fillWidth: true
             }
@@ -168,7 +179,7 @@ Item {
                     StyledTextLabel {
                         Layout.fillWidth: true
 
-                        text: copy.modelData.created
+                        text: copy.modelData.previous ? qsTrc("atelier", "%1 (sessão anterior)").arg(copy.modelData.created) : copy.modelData.created
                         font: ui.theme.bodyBoldFont
                         horizontalAlignment: Text.AlignLeft
                         wrapMode: Text.WordWrap
@@ -182,6 +193,17 @@ Item {
                         horizontalAlignment: Text.AlignLeft
                         wrapMode: Text.WordWrap
                         maximumLineCount: 3
+                        opacity: 0.7
+                    }
+
+                    StyledTextLabel {
+                        Layout.fillWidth: true
+
+                        visible: copy.modelData.sourceFile !== ""
+                        text: qsTrc("atelier", "Arquivo: %1").arg(copy.modelData.sourceFile)
+                        horizontalAlignment: Text.AlignLeft
+                        wrapMode: Text.WrapAnywhere
+                        maximumLineCount: 2
                         opacity: 0.7
                     }
 
