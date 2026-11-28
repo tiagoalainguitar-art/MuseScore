@@ -21,6 +21,7 @@
 #include <QVariantList>
 #include <qqmlintegration.h>
 
+#include "actions/iactionsdispatcher.h"
 #include "async/asyncable.h"
 #include "modularity/ioc.h"
 
@@ -30,6 +31,7 @@
 #include "project/inotationwritersregister.h"
 #include "project/iprojectcreator.h"
 
+class QEvent;
 class QJsonDocument;
 class QNetworkReply;
 
@@ -75,6 +77,7 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     muse::ContextInject<context::IGlobalContext> globalContext = { this };
     muse::ContextInject<notation::IInstrumentsRepository> instrumentsRepository = { this };
     muse::ContextInject<project::INotationWritersRegister> writers = { this };
+    muse::ContextInject<muse::actions::IActionsDispatcher> dispatcher = { this };
     muse::GlobalInject<project::IProjectCreator> projectCreator;
 
 public:
@@ -109,6 +112,7 @@ public:
     Q_INVOKABLE void acceptProposal();
     Q_INVOKABLE void rejectProposal();
     Q_INVOKABLE void flushLearning();   // o painel foi escondido: manda uma versão final provisória (não fecha a proposta)
+    Q_INVOKABLE void backupNow(const QString& reason);   // grava uma cópia da obra na pasta de backups do cérebro (sem salvar a obra)
 
     // obra e caderno
     Q_INVOKABLE void loadWork();
@@ -124,6 +128,9 @@ public:
     Q_INVOKABLE void loadSavedFormation(const QString& name);
     Q_INVOKABLE void saveFormation(const QString& name);
     Q_INVOKABLE void deleteFormation(const QString& name);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;   // janela fechando: última chance de um backup
 
 signals:
     void connectedChanged();
@@ -150,6 +157,7 @@ private:
     static constexpr int PROPOSAL_TIMEOUT_MS = 90000;
     static constexpr int API_TIMEOUT_MS = 10000;
     static constexpr int MAX_INSTRUMENT_COUNT = 8;
+    static constexpr int BACKUP_INTERVAL_MS = 10 * 60 * 1000;   // a cada 10 minutos, se a obra mudou
     static constexpr size_t MAX_TRACKED_PROPOSALS = 20;   // aceitas sem versão final que a ponte acompanha
 
     void setConnected(bool connected, const QString& model = QString());
@@ -190,8 +198,15 @@ private:
     void watchProject();
     void learningNote(const QString& line);
 
+    // backup automático: "dispara e esquece" (erro vai para o registro, nunca para uma janela)
+    void scheduleBackup(const QString& reason);       // adia para depois do que está acontecendo agora
+    void backupBeforeClosing();
+    void finishBackup(bool ok, const QString& text);
+    void backupNote(const QString& line);
+
     // teste automático (só com a variável de ambiente ATELIER_AUTOTEST; ver fork/LEIA-ME.md)
     void startAutotest();
+    void autotestBackupStep(const notation::INotationPtr& notation);
     void autotestStep();
     void autotestSelect(const notation::INotationPtr& notation);
     void autotestLog(const QString& line);
@@ -248,6 +263,14 @@ private:
     LearningRecord m_pendingLearning;                // da proposta pendente
     std::vector<LearningRecord> m_acceptedLearning;  // aceitas e ainda sem versão final
     std::weak_ptr<project::INotationProject> m_watchedProject;
+
+    // backup automático
+    QTimer m_backupTimer;
+    bool m_backupDirty = false;          // a obra mudou desde o último backup
+    bool m_backupRunning = false;
+    QString m_backupQueuedReason;        // pedido que chegou com outro backup em andamento
+    QString m_lastBackupNote;
+    int m_backupsDone = 0;               // só para o teste automático
 
     // obra e caderno
     QString m_workId;
