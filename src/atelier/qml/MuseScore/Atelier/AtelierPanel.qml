@@ -439,7 +439,7 @@ Item {
         }
     }
 
-    // Só para o teste automático (ATELIER_AUTOTEST_MODE=gravar): a área Gravar e o microfone da Conversa, pelas funções das
+    // Só para o teste automático (ATELIER_AUTOTEST_MODE=gravar): a área Gravar e o ditado pelo microfone, pelas funções das
     // próprias telas. Use com ui3/obras/gravar.musicxml (violino e piano, 3/4, Ré menor, semínima = 96), o cérebro de teste da
     // onda B (ui3/cerebro_ui3.py: microfone e alto-falante de mentira, ditado de mentira já instalado com
     // FALSO_DITADO_INSTALADO=1, e FALSO_IDEIA=1 com a pasta de ideias no config.json, para a gravação "Refrão" do celular).
@@ -453,6 +453,7 @@ Item {
         property int sleep: 0
         property string waiting: ""
         property string firstTake: ""
+        property string secondTake: ""
         property int partsBefore: 0
         property var hit: ({ "key": "", "ok": false, "data": null, "message": "" })
 
@@ -504,7 +505,7 @@ Item {
             }
             switch (qmlTest3.step++) {
             case 0: {
-                atelierBridge.autotestNote("G0 inicio pela tela (gravar, ouvir, enviar, celular, ditado)")
+                atelierBridge.autotestNote("G0 inicio pela tela (gravar, ouvir, enviar, corrigir, celular, ditado)")
                 root.currentTab = 9
                 qmlTest3.partsBefore = atelierBridge.partList().length
                 const d = atelierBridge.scoreDefaults()
@@ -517,15 +518,16 @@ Item {
             }
             case 1:
                 qmlTest3.note(last.ok && gv.takes.length === 0 && gv.phone.length === 1 && gv.phone[0].rotulo === "Refrão" && gv.phone[0].papel === "melodia",
-                              "A lista mostra a gravação do celular, com o que ela é", JSON.stringify(gv.phone))
-                gv.hText = "12/8, blues lento"
+                              "A lista mostra a gravação do celular, com o nome e o papel", JSON.stringify(gv.phone))
+                gv.nextHints.text = "12/8, blues lento"
                 gv.checkHints()
                 qmlTest3.wait("gravarDicas")
                 break
             case 2:
-                qmlTest3.note(last.ok && gv.understood.indexOf("12/8") >= 0, "Indicações: o que o cérebro entendeu aparece embaixo", gv.understood)
-                gv.hText = ""
-                gv.source = "canto"
+                qmlTest3.note(last.ok && gv.understood.indexOf("Vou usar") === 0 && gv.understood.indexOf("12/8") >= 0,
+                              "Indicações da próxima gravação: o que vou usar aparece embaixo", gv.understood)
+                gv.nextHints.clear()   // "Limpar as indicações": a prévia também se atualiza
+                gv.source = "guitarra"
                 gv.record()
                 qmlTest3.wait("recordStart")
                 break
@@ -542,8 +544,9 @@ Item {
                 break
             }
             case 5:
-                qmlTest3.note(last.ok && !!last.data.take && last.data.take.fonte === "canto", "Parar: a gravação vira uma tomada (canto)",
-                              last.ok ? last.data.take.id : last.message)
+                qmlTest3.note(last.ok && !!last.data.take && last.data.take.fonte === "guitarra" && JSON.stringify(last.data.take.dicas) === "{}",
+                              "Parar: a gravação vira uma tomada de guitarra, sem as indicações apagadas antes de gravar",
+                              last.ok ? JSON.stringify(last.data.take.dicas) : last.message)
                 qmlTest3.firstTake = last.ok ? last.data.take.id : ""
                 gv.refresh()
                 qmlTest3.wait("gravarLista")
@@ -551,16 +554,16 @@ Item {
             case 6:
                 qmlTest3.note(!gv.recording && gv.takes.length === 1 && gv.takes[0].id === qmlTest3.firstTake && gv.takes[0].origem === "gravação",
                               "A tomada aparece na lista e o medidor some", gv.takes.length + " tomada(s)")
-                gv.rename(gv.takes[0], "Melodia do tema")
+                gv.rename(gv.takes[0], "Riff do tema")
                 qmlTest3.wait("gravarAlterar")
                 break
             case 7:
-                qmlTest3.note(last.ok && last.data.rotulo === "Melodia do tema", "O nome da tomada fica guardado", last.ok ? last.data.rotulo : last.message)
-                gv.setRole(gv.takes[0], "melodia")
+                qmlTest3.note(last.ok && last.data.rotulo === "Riff do tema", "O nome da tomada fica guardado", last.ok ? last.data.rotulo : last.message)
+                gv.setRole(gv.takes[0], "introdução")
                 qmlTest3.wait("gravarAlterar")
                 break
             case 8:
-                qmlTest3.note(last.ok && last.data.papel === "melodia", "O papel (melodia) fica guardado")
+                qmlTest3.note(last.ok && last.data.papel === "introdução", "O papel (introdução) fica guardado")
                 gv.play(qmlTest3.firstTake, false)
                 qmlTest3.wait("play")
                 break
@@ -576,112 +579,185 @@ Item {
                 break
             case 11:
                 qmlTest3.note(!gv.isPlaying(qmlTest3.firstTake), "Parar a reprodução")
+                gv.source = "canto"   // o painel muda para a PRÓXIMA gravação: a tomada continua de guitarra
                 gv.useSelected = false
                 gv.send(qmlTest3.firstTake)
                 qmlTest3.wait("gravarEnviar")
                 break
             case 12: {
                 const t = last.ok ? last.data.transcricao : null
-                qmlTest3.note(last.ok && atelierBridge.hasProposal && gv.lastSummary.indexOf("Entendi") === 0 && atelierBridge.partList().length === qmlTest3.partsBefore + 1,
-                              "Enviar para a partitura: proposta em vermelho numa pauta nova, com o Entendi", gv.lastSummary)
-                qmlTest3.note(!!t && t.compasso === "3/4" && t.compasso_origem === "partitura" && t.tom_origem === "partitura",
-                              "Sem indicação, valem o compasso e o tom da partitura", t ? t.compasso + " " + t.compasso_origem + " · " + t.tom + " " + t.tom_origem : "")
-                gv.hMeter = "4/4"
+                qmlTest3.note(last.ok && atelierBridge.hasProposal && gv.lastTakeId === qmlTest3.firstTake && atelierBridge.partList().length === qmlTest3.partsBefore + 1,
+                              "Enviar para a partitura: proposta em vermelho numa pauta nova, e a tomada fica marcada como a que está na partitura", gv.lastTakeId)
+                qmlTest3.note(!!t && t.fonte === "guitarra" && !t.fonte_auto, "A tomada gravada como guitarra continua guitarra (o painel em Canto não muda)", t ? t.fonte : last.message)
+                qmlTest3.note(!!t && t.compasso === "3/4" && t.compasso_origem === "partitura" && t.tom_origem === "partitura" && t.resumo.indexOf("leitor") < 0,
+                              "Sem indicação, valem o compasso e o tom da partitura", t ? t.resumo : "")
+                qmlTest3.note(atelierBridge.explanation.indexOf("Entendi") >= 0 && proposalFlickable.visible, "O Entendi aparece uma vez, embaixo, junto de Aceitar e Rejeitar")
+                qmlTest3.sleep = 2   // a prévia da correção que a tela pede sozinha chega antes
+                break
+            }
+            case 13:
+                gv.correction.meter = "4/4"
+                gv.checkCorrection()
+                qmlTest3.wait("gravarDicasTomada")
+                break
+            case 14:
+                qmlTest3.note(last.ok && gv.correctUnderstood.indexOf("compasso 4/4") >= 0, "Corrigir esta gravação: a prévia diz o que vai valer", gv.correctUnderstood)
                 gv.retry()
                 qmlTest3.wait("gravarEnviar")
                 break
-            }
-            case 13: {
+            case 15: {
                 const t = last.ok ? last.data.transcricao : null
                 qmlTest3.note(last.ok && atelierBridge.hasProposal && !!t && t.compasso === "4/4" && t.compasso_origem === "dica"
                               && atelierBridge.partList().length === qmlTest3.partsBefore + 1,
-                              "Tentar de novo com a indicação corrigida troca a proposta (sem empilhar outra pauta)", t ? t.compasso + " " + t.compasso_origem : last.message)
-                gv.hMeter = ""
+                              "Tentar de novo troca a proposta desta gravação (sem empilhar outra pauta)", t ? t.compasso + " " + t.compasso_origem : last.message)
+                qmlTest3.note(last.ok && !!last.data.take && last.data.take.dicas.time_signature === "4/4", "A correção fica guardada na gravação")
+                gv.bringPhone(gv.phone[0], "Refrão do celular", false)
+                qmlTest3.wait("gravarImportar")
+                break
+            }
+            case 16:
+                qmlTest3.note(last.ok && last.data.origem === "celular" && last.data.rotulo === "Refrão do celular" && last.data.papel === "melodia",
+                              "Celular: dar um nome traz a gravação para as tomadas (o papel fica)")
+                qmlTest3.secondTake = last.ok ? last.data.id : ""
+                qmlTest3.sleep = 1
+                gv.refresh()
+                qmlTest3.wait("gravarLista")
+                break
+            case 17:
+                // Outra gravação com a da tomada A ainda em vermelho: nada é aceito nem jogado fora sem o compositor decidir
+                gv.send(qmlTest3.secondTake)
+                qmlTest3.note(gv.notice.indexOf("proposta esperando") >= 0 && atelierBridge.hasProposal && gv.lastTakeId === qmlTest3.firstTake
+                              && !atelierBridge.workBusy && atelierBridge.partList().length === qmlTest3.partsBefore + 1,
+                              "Tomada A em vermelho e Enviar na tomada B: o envio espera, a proposta de A continua", gv.notice)
                 atelierBridge.acceptProposal()
                 qmlTest3.wait("gravarEnviado")
                 break
-            }
-            case 14:
-                qmlTest3.note(last.ok && last.data.status === "enviado", "Aceitar marca a tomada como enviada")
-                gv.refresh()
-                qmlTest3.wait("gravarLista")
-                break
-            case 15:
-                qmlTest3.note(gv.takes.length === 1 && gv.takes[0].status === "enviado" && !!gv.takes[0].resumo, "A lista mostra a tomada enviada, com o resumo")
-                gv.bringPhone(gv.phone[0], "", true)
-                qmlTest3.wait("gravarImportar")
-                break
-            case 16:
-                qmlTest3.note(last.ok && last.data.origem === "celular" && last.data.rotulo === "Refrão", "Celular: Enviar traz a gravação para as tomadas (cópia)")
+            case 18:
+                qmlTest3.note(last.ok && last.data.status === "enviado" && gv.lastTakeId === "", "Aceitar marca a tomada A como enviada")
+                gv.send(qmlTest3.secondTake)
                 qmlTest3.wait("gravarEnviar")
                 break
-            case 17:
-                qmlTest3.note(last.ok && atelierBridge.hasProposal, "e ela vai para a partitura como proposta", gv.lastSummary)
+            case 19:
+                qmlTest3.note(last.ok && atelierBridge.hasProposal && gv.lastTakeId === qmlTest3.secondTake, "Agora a tomada B vai para a partitura", gv.lastTakeId)
                 atelierBridge.rejectProposal()
+                qmlTest3.note(gv.lastTakeId === "" && gv.correctUnderstood === "", "Rejeitar: a tomada B deixa de ser a que está na partitura")
                 gv.refresh()
                 qmlTest3.wait("gravarLista")
                 break
-            case 18: {
-                const pt = qmlTest3.phoneTake()
-                qmlTest3.note(gv.phone.length === 0 && gv.takes.length === 2 && pt !== null, "A do celular sai da parte do celular e fica como tomada \"do celular\"")
-                gv.remove(pt)
+            case 20: {
+                let a = null
+                for (let i = 0; i < gv.takes.length; ++i) {
+                    if (gv.takes[i].id === qmlTest3.firstTake) {
+                        a = gv.takes[i]
+                    }
+                }
+                qmlTest3.note(gv.phone.length === 0 && gv.takes.length === 2 && a !== null && a.status === "enviado", "A lista: A enviada e B do celular")
+                gv.remove(qmlTest3.phoneTake())
                 qmlTest3.wait("gravarApagar")
                 break
             }
-            case 19:
+            case 21:
                 qmlTest3.note(last.ok && last.data.apagado === true, "Apagar manda a tomada para a lixeira")
                 gv.refresh()
                 qmlTest3.wait("gravarLista")
                 break
-            case 20:
-                qmlTest3.note(gv.takes.length === 1 && gv.phone.length === 0, "A lista fica com uma tomada (a apagada não volta como do celular)")
-                gv.metronome = true
-                gv.countIn = 1
-                gv.hTempo = "lento"
-                gv.record()
-                qmlTest3.wait("recordStart")
-                break
-            case 21:
-                qmlTest3.note(last.ok && !!atelierBridge.recorder.metronomo && atelierBridge.recorder.metronomo.compasso === "3/4",
-                              "Metrônomo ligado: grava com contagem e clique, no compasso da partitura", JSON.stringify(atelierBridge.recorder.metronomo))
-                qmlTest3.sleep = 2
-                break
             case 22:
-                gv.cancel()
-                qmlTest3.wait("recordCancel")
+                qmlTest3.note(gv.takes.length === 1 && gv.deleted.length === 1 && gv.phone.length === 0, "Ver as apagadas mostra a da lixeira (e a ideia não volta como do celular)")
+                gv.restore(gv.deleted[0])
+                qmlTest3.wait("gravarRestaurar")
                 break
             case 23:
-                gv.metronome = false
-                gv.hTempo = ""
+                qmlTest3.note(last.ok && last.data.apagado === false, "Restaurar traz a gravação de volta")
                 gv.refresh()
                 qmlTest3.wait("gravarLista")
                 break
             case 24:
-                qmlTest3.note(!gv.recording && gv.takes.length === 1, "Cancelar descarta a gravação (nenhuma tomada nova)")
+                qmlTest3.note(gv.takes.length === 2 && gv.deleted.length === 0, "A lista volta a ter as duas")
+                gv.metronome = true
+                gv.countIn = 1
+                gv.nextHints.tempo = "lento"
+                gv.record()
+                qmlTest3.wait("recordStart")
+                break
+            case 25:
+                qmlTest3.note(last.ok && !!atelierBridge.recorder.metronomo && atelierBridge.recorder.metronomo.compasso === "3/4",
+                              "Metrônomo ligado: grava com contagem e clique, no compasso da partitura", JSON.stringify(atelierBridge.recorder.metronomo))
+                qmlTest3.note(gv.recording, "Enquanto grava, Ouvir fica desligado", "")
+                qmlTest3.sleep = 2
+                break
+            case 26:
+                gv.cancel()
+                qmlTest3.wait("recordCancel")
+                break
+            case 27:
+                gv.metronome = false
+                gv.nextHints.load({})
+                gv.refresh()
+                qmlTest3.wait("gravarLista")
+                break
+            case 28:
+                qmlTest3.note(!gv.recording && gv.takes.length === 2, "Cancelar descarta a gravação (nenhuma tomada nova)")
                 root.currentTab = 0
                 atelierBridge.command = "Orquestre"
                 chatView.dictation.toggleMic()
                 qmlTest3.wait("recordStart")
                 break
-            case 25:
-                qmlTest3.note(last.ok && chatView.dictation.micRecording, "Conversa: o microfone começa a gravar o ditado", JSON.stringify(atelierBridge.recorder))
-                qmlTest3.sleep = 4
+            case 29:
+                qmlTest3.note(last.ok && chatView.dictation.micRecording && dictationStrip.visible && atelierBridge.dictationOwner === "dictationChat",
+                              "Conversa: o microfone grava o ditado e a faixa Parar o ditado aparece", JSON.stringify(atelierBridge.recorder))
+                atelierBridge.callTool("lento", "GET", "/v1/lento?segundos=6", {}, { "busy": true, "label": "Uma ação comprida (teste)" })
+                qmlTest3.sleep = 2
                 break
-            case 26:
-                chatView.dictation.toggleMic()
+            case 30:
+                qmlTest3.note(atelierBridge.workBusy && stopDictationButton.visible && stopDictationButton.enabled,
+                              "Com outra ação em andamento, Parar o ditado continua valendo")
+                atelierBridge.stopDictation()
                 qmlTest3.wait("dictationChat")
                 break
-            case 27:
+            case 31:
                 qmlTest3.note(last.ok && atelierBridge.command.indexOf("Orquestre ") === 0 && atelierBridge.command.indexOf("cordas") > 0,
-                              "Parar: o texto ditado entra na caixa, depois do que já estava", atelierBridge.command)
-                qmlTest3.note(!atelierBridge.busy && atelierBridge.messages.length === 0 && atelierBridge.recorder.estado === "parado",
-                              "Nada foi enviado ao chat e o microfone parou")
+                              "Parar: o texto ditado entra na caixa, depois do que já estava (mesmo com a outra ação rodando)", atelierBridge.command)
+                qmlTest3.note(!atelierBridge.busy && atelierBridge.messages.length === 0 && atelierBridge.dictationOwner === "", "Nada foi enviado ao chat")
+                qmlTest3.wait("lento")
+                break
+            case 32:
+                // Um ditado que o painel não começou (como depois de fechar e abrir o painel): a ponte pergunta ao cérebro ao abrir
+                root.currentTab = 9
+                atelierBridge.command = ""
+                atelierBridge.callTool("ditadoSolto", "POST", "/v1/dictation/gravar/iniciar", { "max_segundos": 2 }, {})
+                qmlTest3.wait("ditadoSolto")
+                break
+            case 33:
+                atelierBridge.checkRecorderOnOpen()
+                qmlTest3.sleep = 6
+                break
+            case 34:
+                qmlTest3.note(atelierBridge.recorder.estado === "limite" && dictationStrip.visible && stopDictationButton.visible
+                              && atelierBridge.dictationOwner === "dictationChat" && String(atelierBridge.recorder.aviso).indexOf("limite") >= 0,
+                              "Ao abrir: o ditado em andamento aparece (na aba Gravar) e no limite o cérebro fecha o microfone sozinho", JSON.stringify(atelierBridge.recorder))
+                atelierBridge.stopDictation()
+                qmlTest3.wait("dictationChat")
+                break
+            case 35:
+                qmlTest3.note(last.ok && atelierBridge.command.indexOf("cordas") >= 0, "Parar o ditado: o texto vai para a Conversa", atelierBridge.command)
+                atelierBridge.command = ""
+                chatView.dictation.toggleMic()
+                qmlTest3.wait("recordStart")
+                break
+            case 36:
+                qmlTest3.sleep = 2
+                break
+            case 37:
+                atelierBridge.cancelRecording()
+                qmlTest3.wait("recordCancel")
+                break
+            case 38:
+                qmlTest3.note(last.ok && atelierBridge.dictationOwner === "" && atelierBridge.command === "", "Cancelar o ditado: nada é escrito")
                 gv.refresh()
                 qmlTest3.wait("gravarLista")
                 break
-            case 28:
-                qmlTest3.note(gv.takes.length === 1, "O ditado não vira tomada")
-                atelierBridge.command = ""
+            case 39:
+                qmlTest3.note(atelierBridge.recorder.estado === "parado" && gv.takes.length === 2, "O microfone parou e o ditado não vira tomada")
                 atelierBridge.autotestNote("=== teste automatico terminou ===")
                 qmlTest3.finished = true
                 break
@@ -876,7 +952,7 @@ Item {
             }
 
             FlatButton {
-                icon: IconCode.MICROPHONE
+                icon: IconCode.WAVEFORM   // o microfone é o do ditado; Gravar tem o desenho de onda
                 accentButton: root.currentTab === 9
                 toolTipTitle: qsTrc("atelier", "Gravar")
                 toolTipDescription: qsTrc("atelier", "Cante ou toque; ouça e, se gostar, envie para a partitura.")
@@ -1018,6 +1094,8 @@ Item {
             }
 
             FlatButton {
+                // só quando há o que cancelar (um pedido ao cérebro ou uma tarefa); a partitura nova de big band, por exemplo, não
+                visible: atelierBridge.workCancellable
                 text: qsTrc("atelier", "Cancelar")
                 minWidth: 0
 
@@ -1026,6 +1104,59 @@ Item {
                 navigation.column: 0
 
                 onClicked: atelierBridge.cancelWork()
+            }
+        }
+
+        // Um ditado gravando (de qualquer campo, ou que ficou gravando com o painel fechado): sempre dá para parar, em qualquer
+        // aba, mesmo com outra ação em andamento.
+        ColumnLayout {
+            id: dictationStrip
+
+            readonly property var rec: atelierBridge.recorder
+            readonly property bool active: rec.finalidade === "ditado" && (rec.estado === "gravando" || rec.estado === "contagem" || rec.estado === "limite")
+
+            Layout.fillWidth: true
+            spacing: 4
+            visible: dictationStrip.active || atelierBridge.dictationStopping
+
+            StyledTextLabel {
+                Layout.fillWidth: true
+
+                text: atelierBridge.dictationStopping ? qsTrc("atelier", "Escrevendo o que você falou…")
+                      : (dictationStrip.rec.estado === "limite" ? (dictationStrip.rec.aviso || "")
+                         : qsTrc("atelier", "Gravando o ditado… %1 s (até 2 minutos)").arg(Math.floor(Number(dictationStrip.rec.segundos) || 0)))
+                font: ui.theme.bodyBoldFont
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.WordWrap
+                maximumLineCount: 5
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                visible: dictationStrip.active && !atelierBridge.dictationStopping
+                spacing: 6
+
+                FlatButton {
+                    id: stopDictationButton
+
+                    Layout.fillWidth: true
+                    text: qsTrc("atelier", "Parar o ditado")
+                    accentButton: true
+                    minWidth: 0
+                    navigation.panel: navPanel
+                    navigation.row: 9998
+                    navigation.column: 0
+                    onClicked: atelierBridge.stopDictation()
+                }
+
+                FlatButton {
+                    text: qsTrc("atelier", "Cancelar")
+                    minWidth: 0
+                    navigation.panel: navPanel
+                    navigation.row: 9998
+                    navigation.column: 1
+                    onClicked: atelierBridge.cancelRecording()
+                }
             }
         }
 

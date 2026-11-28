@@ -114,6 +114,9 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     // gravar pelo cérebro (área Gravar e o microfone da Conversa) e ouvir pelo cérebro (o MuseScore daqui não toca áudio sozinho)
     Q_PROPERTY(QVariantMap recorder READ recorder NOTIFY recorderChanged)   // GET /v1/voz2/gravacao/estado (estado, segundos, nivel, finalidade...)
     Q_PROPERTY(QVariantMap player READ player NOTIFY playerChanged)         // GET /v1/voz2/reproducao/estado (tocando, id, segundos, duracao)
+    Q_PROPERTY(QString dictationOwner READ dictationOwner NOTIFY recorderChanged)   // o campo que recebe o texto do ditado gravado
+    Q_PROPERTY(bool dictationStopping READ dictationStopping NOTIFY recorderChanged)   // parou e o Whisper está escrevendo
+    Q_PROPERTY(bool workCancellable READ workCancellable NOTIFY workBusyChanged)    // o "Cancelar" da faixa Processando faz algo
 
     // só para o teste automático: ATELIER_AUTOTEST_ABA (aba aberta ao ligar) e ATELIER_AUTOTEST_LARGURA (painel mais estreito)
     Q_PROPERTY(int testTab READ testTab CONSTANT)
@@ -196,6 +199,9 @@ public:
     QVariantMap dictation() const { return m_dictation; }
     QVariantMap recorder() const { return m_recorder; }
     QVariantMap player() const { return m_player; }
+    QString dictationOwner() const { return m_dictationOwner; }
+    bool dictationStopping() const { return m_dictationStopping; }
+    bool workCancellable() const { return m_busy || m_toolReply || m_jobWatching; }
 
     Q_INVOKABLE void refreshHealth();
     Q_INVOKABLE void sendSelection();
@@ -290,8 +296,11 @@ public:
     //  O estado é consultado a cada 150 ms pelo relógio do C++ enquanto grava (e a cada 400 ms enquanto toca).
     Q_INVOKABLE void startRecording(const QString& kind, const QVariantMap& body);   // responde em toolFinished("recordStart")
     Q_INVOKABLE void stopRecording();                                                // a tomada: toolFinished("recordStop", ok, {take})
-    Q_INVOKABLE void cancelRecording();
+    Q_INVOKABLE void cancelRecording();   // a gravação em andamento (tomada ou ditado, pela rota de cada um)
     Q_INVOKABLE void refreshRecorder();
+    Q_INVOKABLE void checkRecorderOnOpen();   // ao abrir o painel: há uma gravação (de ditado) do cérebro em andamento?
+    // Para o ditado e escreve o texto (o campo que começou, ou a Conversa). Nunca é barrado por outra ação em andamento.
+    Q_INVOKABLE void stopDictation();
     Q_INVOKABLE void playAudio(const QVariantMap& body);                             // {take_id} ou {idea_id}: toolFinished("play")
     Q_INVOKABLE void stopAudio();
     Q_INVOKABLE QVariantMap scoreDefaults() const;   // compasso, andamento (semínimas) e tom no ponto de inserção (seleção ou compasso 1)
@@ -475,7 +484,7 @@ private:
 
     // conversa com o cérebro (caderno, formações, instrumentos, gasto)
     using ApiCallback = std::function<void (int status, const QJsonDocument& json)>;
-    void callApi(const QByteArray& verb, const QString& path, const QJsonDocument& body, ApiCallback done);
+    void callApi(const QByteArray& verb, const QString& path, const QJsonDocument& body, ApiCallback done, int timeoutMs = API_TIMEOUT_MS);
     static QString apiError(int status, const QJsonDocument& json);
 
     // obra e caderno
@@ -609,6 +618,8 @@ private:
     QTimer m_recorderTimer;
     bool m_recorderPollPending = false;
     int m_recorderFailures = 0;
+    QString m_dictationOwner;                // a chave do campo que começou o ditado (vazio: nenhum ditado desta ponte)
+    bool m_dictationStopping = false;
     QVariantMap m_player;
     QTimer m_playerTimer;
     bool m_playerPollPending = false;

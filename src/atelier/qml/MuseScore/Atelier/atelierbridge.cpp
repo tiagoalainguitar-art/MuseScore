@@ -92,6 +92,7 @@ AtelierBridge::AtelierBridge(QObject* parent)
     connect(&m_dictationTimer, &QTimer::timeout, this, &AtelierBridge::pollDictation);
     connect(&m_recorderTimer, &QTimer::timeout, this, &AtelierBridge::pollRecorder);
     connect(&m_playerTimer, &QTimer::timeout, this, &AtelierBridge::pollPlayer);
+    checkRecorderOnOpen();   // um ditado que ficou gravando com o painel fechado aparece com "Parar o ditado"
 
     loadStoredFormation();
     // currentMasterNotationChanged() e currentProjectChanged() são a mesma notificação: uma assinatura só.
@@ -893,12 +894,12 @@ void AtelierBridge::acceptProposal()
     }
     INotationPtr notation = m_proposalNotation.lock();
     learningAccepted();
+    emit proposalAccepted();   // antes de "sem proposta": quem escuta distingue aceitar de rejeitar
     forgetProposal();
     if (notation) {
         removeProposalColor(notation);
     }
     backup()->requestBackup(QStringLiteral("proposta aceita"));
-    emit proposalAccepted();
 }
 
 void AtelierBridge::rejectProposal()
@@ -969,6 +970,7 @@ void AtelierBridge::onUndoStackChanged()
     const bool undone = current < m_stateIndexAfterProposal;
     if (!undone) {
         learningAccepted();   // o compositor editou a partitura: a proposta foi aceita
+        emit proposalAccepted();
     }
     forgetProposal();
     if (undone) {
@@ -977,7 +979,6 @@ void AtelierBridge::onUndoStackChanged()
     }
     // O compositor editou a partitura: a proposta fica valendo (tira a cor).
     removeProposalColor(notation);
-    emit proposalAccepted();
     setExplanation(m_explanation + tr("\n\n(A proposta foi aceita porque você editou a partitura.)"));
     backup()->requestBackup(QStringLiteral("proposta aceita"));
 }
@@ -1549,10 +1550,10 @@ void AtelierBridge::restoreBackup(const QString& id)
 
 // ------------------------------------------------------------------ conversa com o cérebro (caderno, formações, gasto)
 
-void AtelierBridge::callApi(const QByteArray& verb, const QString& path, const QJsonDocument& body, ApiCallback done)
+void AtelierBridge::callApi(const QByteArray& verb, const QString& path, const QJsonDocument& body, ApiCallback done, int timeoutMs)
 {
     QNetworkRequest request(QUrl(m_brainUrl + path));
-    request.setTransferTimeout(API_TIMEOUT_MS);
+    request.setTransferTimeout(timeoutMs);
 
     QNetworkReply* reply = nullptr;
     if (verb == "GET") {

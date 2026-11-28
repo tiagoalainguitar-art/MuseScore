@@ -12,12 +12,14 @@ import QtQuick.Layouts
 import Muse.Ui
 import Muse.UiComponents
 
-// Aba "Gravar" (Escrever): o compositor canta ou toca, ouve e, se gostar, envia para a partitura. Antes de gravar ele pode
-// dizer o que é (canto, guitarra...) e dar indicações (compasso, andamento, balanço, tom, texto livre); sem indicação vale o
-// que a partitura diz no ponto de inserção. Cada gravação vira uma tomada da obra, com nome e papel ("introdução",
-// "melodia", "contracanto"...). As gravações do celular aparecem na mesma lista. Nada é enviado sozinho: "Enviar para a
-// partitura" volta como proposta em vermelho (Aceitar ou Rejeitar), com o "Entendi: ..." do cérebro e um jeito rápido de
-// corrigir e tentar de novo.
+// Aba "Gravar" (Escrever): o compositor canta ou toca, ouve e, se gostar, envia para a partitura.
+// - Antes de gravar: o que vai gravar (canto, guitarra...) e as indicações da PRÓXIMA gravação (compasso, andamento, balanço,
+//   tom, texto livre; vazio = o que a partitura diz). Elas ficam guardadas com a gravação.
+// - Cada gravação (tomada) tem o seu nome, o papel ("introdução", "melodia", "contracanto"...), a fonte e as indicações dela.
+//   "Enviar para a partitura" usa as da gravação. Depois de enviar, "Corrigir esta gravação" muda as indicações DELA e
+//   "Tentar de novo" troca a proposta (a correção fica guardada na gravação, e não passa para outra).
+// - Nada é enviado sozinho e nenhuma proposta pendente é aceita ou jogada fora sem o compositor decidir.
+// - As gravações do celular aparecem na mesma lista.
 Item {
     id: root
 
@@ -29,16 +31,10 @@ Item {
     property string info: ""
     property var status: null           // GET /v1/voz2/status (há microfone?)
 
-    // O que vai ser gravado e as indicações (todas opcionais; vazio = o que a partitura diz)
+    // A próxima gravação
     property string source: "auto"
     property bool hintsOpen: false
-    property string hMeter: ""
-    property string hTempo: ""          // "", "lento", "médio", "rápido" ou "numero"
-    property string hTempoNumber: ""
-    property string hFeel: ""
-    property string hKey: ""
-    property string hText: ""
-    property string understood: ""      // o que o cérebro entendeu das indicações (POST /v1/voz2/dicas)
+    property string understood: ""      // o que vale para a próxima gravação (POST /v1/voz2/dicas)
     property bool metronome: false
     property int countIn: 1
     property var defaults: ({})         // o que a partitura diz no ponto de inserção
@@ -51,33 +47,28 @@ Item {
     // A lista
     property var takes: []
     property var phone: []
+    property var deleted: []
+    property bool showDeleted: false
     property var roles: ["introdução", "melodia", "contracanto", "acompanhamento", "baixo", "ponte", "final", "ideia"]
 
-    // O último envio (para o "Entendi", o "Tentar de novo" e o "enviado" depois de Aceitar)
-    property string lastTakeId: ""
-    property string lastSummary: ""
-    property string pendingPhoneSend: ""   // a ideia do celular que está virando tomada para ser enviada
+    // O envio: a gravação que está indo (até a resposta) e a que está em vermelho na partitura (só com proposta de verdade)
+    property string sendingTakeId: ""
+    property string lastTakeId: ""      // a proposta pendente é desta gravação
+    property string lastSummary: ""     // o "Entendi" dela (aparece uma vez só, embaixo, junto de Aceitar e Rejeitar)
+    property string correctUnderstood: ""   // o que vale com a correção (POST /v1/voz2/dicas com a gravação)
+    property string pendingPhoneSend: ""    // a ideia do celular que está virando tomada para ser enviada
 
     readonly property var rec: root.bridge ? root.bridge.recorder : ({})
-    readonly property bool recordingAny: root.rec.estado === "gravando" || root.rec.estado === "contagem"
+    readonly property bool recordingAny: root.rec.estado === "gravando" || root.rec.estado === "contagem" || root.rec.estado === "limite"
     readonly property bool recording: root.recordingAny && root.rec.finalidade !== "ditado"
     readonly property var player: root.bridge ? root.bridge.player : ({})
     readonly property bool ready: !!root.bridge && root.bridge.connected && !root.bridge.workBusy
+    readonly property alias nextHints: nextEditor          // só para o teste da tela
+    readonly property alias correction: correctEditor
 
-    readonly property var meters: ["4/4", "3/4", "2/4", "6/8", "9/8", "12/8", "5/4", "2/2"]
+    readonly property var sources: ["auto", "canto", "guitarra", "outro"]
 
     // ---------------------------------------------------------------- nomes
-
-    function keyName(fifths, mode) {
-        const major = { "-7": "Dó♭", "-6": "Sol♭", "-5": "Ré♭", "-4": "Lá♭", "-3": "Mi♭", "-2": "Si♭", "-1": "Fá", "0": "Dó",
-                        "1": "Sol", "2": "Ré", "3": "Lá", "4": "Mi", "5": "Si", "6": "Fá♯", "7": "Dó♯" }
-        const minor = { "-7": "Lá♭", "-6": "Mi♭", "-5": "Si♭", "-4": "Fá", "-3": "Dó", "-2": "Sol", "-1": "Ré", "0": "Lá",
-                        "1": "Mi", "2": "Si", "3": "Fá♯", "4": "Dó♯", "5": "Sol♯", "6": "Ré♯", "7": "Lá♯" }
-        if (fifths === undefined || fifths === null) {
-            return ""
-        }
-        return mode === "menor" ? minor[String(fifths)] + " menor" : major[String(fifths)] + " maior"
-    }
 
     function sourceName(s) {
         return { "auto": qsTrc("atelier", "automático"), "canto": qsTrc("atelier", "canto"), "assobio": qsTrc("atelier", "assobio"),
@@ -94,38 +85,41 @@ Item {
         return isNaN(d.getTime()) ? "" : d.toLocaleString(Qt.locale("pt_BR"), "dd/MM HH:mm")
     }
 
+    function joinParts(list) {
+        return list.filter(function(x) { return !!x }).join(" · ")
+    }
+
+    function defaultsText() {
+        const d = root.defaults
+        const parts = []
+        if (d.time_signature) {
+            parts.push(d.time_signature)
+        }
+        if (d.bpm) {
+            parts.push(qsTrc("atelier", "semínima = %1").arg(Math.round(d.bpm)))
+        }
+        const k = nextEditor.keyName(d.key_fifths, d.key_mode)
+        if (k !== "") {
+            parts.push(k)
+        }
+        return parts.join(" · ")
+    }
+
+    function takeById(id) {
+        for (let i = 0; i < root.takes.length; ++i) {
+            if (root.takes[i].id === id) {
+                return root.takes[i]
+            }
+        }
+        return null
+    }
+
     // ---------------------------------------------------------------- pedidos (o teste da tela chama as mesmas funções)
 
     function call(key, verb, path, body, opts) {
         root.notice = ""
         root.info = ""
         root.bridge.callTool(key, verb, path, body, opts || {})
-    }
-
-    // Só as indicações que o compositor deu (o resto vem da tomada, da partitura ou do que o cérebro achar).
-    function hints() {
-        const h = {}
-        if (root.hMeter !== "") {
-            h.time_signature = root.hMeter
-        }
-        if (root.hTempo === "numero") {
-            const n = parseFloat(root.hTempoNumber.replace(",", "."))
-            if (!isNaN(n) && n > 0) {
-                h.bpm = n
-            }
-        } else if (root.hTempo !== "") {
-            h.tempo = root.hTempo
-        }
-        if (root.hFeel !== "") {
-            h.feel = root.hFeel
-        }
-        if (root.hKey.trim() !== "") {
-            h.key = root.hKey.trim()
-        }
-        if (root.hText.trim() !== "") {
-            h.text = root.hText.trim()
-        }
-        return h
     }
 
     function refreshDefaults() {
@@ -136,22 +130,32 @@ Item {
         if (!root.bridge || root.bridge.workId === "") {
             root.takes = []
             root.phone = []
+            root.deleted = []
             return
         }
-        root.bridge.callTool("gravarLista", "GET", "/v1/voz2/takes?celular=true&obra=" + encodeURIComponent(root.bridge.workId), {}, {})
+        root.bridge.callTool("gravarLista", "GET", "/v1/voz2/takes?celular=true&apagados=true&obra=" + encodeURIComponent(root.bridge.workId), {}, {})
     }
 
     function checkHints() {
         root.refreshDefaults()
-        root.bridge.callTool("gravarDicas", "POST", "/v1/voz2/dicas", { "hints": root.hints(), "defaults": root.defaults }, {})
+        root.bridge.callTool("gravarDicas", "POST", "/v1/voz2/dicas", { "hints": nextEditor.body(false), "defaults": root.defaults }, {})
+    }
+
+    function checkCorrection() {
+        if (root.lastTakeId === "") {
+            return
+        }
+        root.refreshDefaults()
+        root.bridge.callTool("gravarDicasTomada", "POST", "/v1/voz2/dicas",
+                             { "take_id": root.lastTakeId, "hints": correctEditor.body(true), "defaults": root.defaults }, {})
     }
 
     function record() {
         root.refreshDefaults()
         root.notice = ""
         root.info = ""
-        root.bridge.startRecording("tomada", { "work_id": root.bridge.workId, "fonte": root.source, "dicas": root.hints(), "defaults": root.defaults,
-                                               "metronomo": { "ligado": root.metronome, "contagem": root.countIn } })
+        root.bridge.startRecording("tomada", { "work_id": root.bridge.workId, "fonte": root.source, "dicas": nextEditor.body(false),
+                                               "defaults": root.defaults, "metronomo": { "ligado": root.metronome, "contagem": root.countIn } })
     }
 
     function stop() {
@@ -170,7 +174,8 @@ Item {
     }
 
     function importFile(path) {
-        root.call("gravarImportar", "POST", "/v1/voz2/takes/importar", { "path": path, "work_id": root.bridge.workId, "fonte": root.source, "dicas": root.hints() })
+        root.call("gravarImportar", "POST", "/v1/voz2/takes/importar", { "path": path, "work_id": root.bridge.workId, "fonte": root.source,
+                                                                         "dicas": nextEditor.body(false) })
     }
 
     function isPlaying(id) {
@@ -197,6 +202,10 @@ Item {
         root.call("gravarAlterar", "PATCH", "/v1/voz2/takes/" + take.id, { "papel": role })
     }
 
+    function setSource(take, source) {
+        root.call("gravarAlterar", "PATCH", "/v1/voz2/takes/" + take.id, { "fonte": source })
+    }
+
     function remove(take) {
         if (root.isPlaying(take.id)) {
             root.bridge.stopAudio()
@@ -204,12 +213,30 @@ Item {
         root.call("gravarApagar", "DELETE", "/v1/voz2/takes/" + take.id, {})
     }
 
+    function restore(take) {
+        root.call("gravarRestaurar", "POST", "/v1/voz2/takes/" + take.id + "/restaurar", {})
+    }
+
     function archivePhone(idea) {
         root.call("gravarArquivar", "POST", "/v1/ideas/" + idea.id + "/archive", {})
     }
 
+    // Há outra proposta em vermelho (do chat, de Compor ou de outra gravação)? Ela é trabalho pago ou do compositor: nunca é
+    // aceita nem jogada fora sem ele decidir. Devolve true (e avisa) quando o envio tem de esperar.
+    function blockedByProposal(takeId) {
+        if (!root.bridge.hasProposal || (takeId !== "" && root.lastTakeId === takeId)) {
+            return false
+        }
+        root.notice = qsTrc("atelier", "Há uma proposta esperando na partitura (em vermelho). Aceite ou rejeite antes de enviar esta gravação.")
+        root.info = ""
+        return true
+    }
+
     // A ideia do celular vira tomada (cópia; a mesma ideia não vira duas) e, se pedido, é enviada logo depois.
     function bringPhone(idea, label, thenSend) {
+        if (thenSend && root.blockedByProposal("")) {
+            return
+        }
         root.pendingPhoneSend = thenSend ? idea.id : ""
         const body = { "idea_id": idea.id, "work_id": root.bridge.workId }
         if (label !== undefined && label.trim() !== "") {
@@ -242,23 +269,38 @@ Item {
         return target
     }
 
-    // "Enviar para a partitura". De novo com a mesma tomada ("Tentar de novo"): a proposta anterior sai antes.
+    // "Enviar para a partitura": usa a fonte e as indicações GUARDADAS na gravação (o "auto" deixa o cérebro usar as dela).
     function send(takeId) {
-        if (root.bridge.hasProposal && root.lastTakeId === takeId) {
-            root.bridge.rejectProposal()
+        if (root.blockedByProposal(takeId)) {
+            return
         }
+        root.doSend(takeId, {})
+    }
+
+    // "Tentar de novo" com a correção: só para a gravação que está em vermelho; a proposta dela sai antes.
+    function retry() {
+        if (root.lastTakeId === "") {
+            return
+        }
+        const takeId = root.lastTakeId
+        if (root.bridge.hasProposal) {
+            root.bridge.rejectProposal()   // é a desta gravação (blockedByProposal garante): o compositor pediu para refazer
+        }
+        root.doSend(takeId, correctEditor.body(true))
+    }
+
+    function doSend(takeId, hints) {
         root.refreshDefaults()
-        root.lastSummary = ""
-        root.lastTakeId = takeId
+        root.sendingTakeId = takeId
         root.call("gravarEnviar", "POST", "/v1/voz2/takes/" + takeId + "/transcrever",
-                  { "source": root.source, "hints": root.hints(), "defaults": root.defaults, "target": root.targetBody(), "work_id": root.bridge.workId },
+                  { "source": "auto", "hints": hints, "defaults": root.defaults, "target": root.targetBody(), "work_id": root.bridge.workId },
                   { "busy": true, "label": qsTrc("atelier", "Escrevendo a gravação na partitura"), "context": true, "apply": "proposal" })
     }
 
-    function retry() {
-        if (root.lastTakeId !== "") {
-            root.send(root.lastTakeId)
-        }
+    function forgetSent() {
+        root.lastTakeId = ""
+        root.lastSummary = ""
+        root.correctUnderstood = ""
     }
 
     function instrumentModel() {
@@ -278,20 +320,9 @@ Item {
         return list
     }
 
-    function defaultsText() {
-        const d = root.defaults
-        const parts = []
-        if (d.time_signature) {
-            parts.push(d.time_signature)
-        }
-        if (d.bpm) {
-            parts.push(qsTrc("atelier", "semínima = %1").arg(Math.round(d.bpm)))
-        }
-        const k = root.keyName(d.key_fifths, d.key_mode)
-        if (k !== "") {
-            parts.push(k)
-        }
-        return parts.join(" · ")
+    function sourceModel() {
+        return [{ "text": qsTrc("atelier", "Fonte: automático"), "value": "auto" }, { "text": qsTrc("atelier", "Fonte: canto"), "value": "canto" },
+                { "text": qsTrc("atelier", "Fonte: guitarra"), "value": "guitarra" }, { "text": qsTrc("atelier", "Fonte: outro"), "value": "outro" }]
     }
 
     onVisibleChanged: {
@@ -309,7 +340,13 @@ Item {
         function onToolFinished(key, ok, data, message) {
             if (key === "gravarLista") {
                 if (ok) {
-                    root.takes = data.takes
+                    const live = []
+                    const gone = []
+                    for (let i = 0; i < data.takes.length; ++i) {
+                        (data.takes[i].apagado ? gone : live).push(data.takes[i])
+                    }
+                    root.takes = live
+                    root.deleted = gone
                     root.phone = data.celular || []
                     if (data.papeis && data.papeis.length > 0) {
                         root.roles = data.papeis
@@ -320,11 +357,13 @@ Item {
                     root.status = data
                 }
             } else if (key === "gravarDicas") {
-                root.understood = ok ? (data.entendido.length > 0 ? qsTrc("atelier", "Entendi: %1").arg(data.entendido.join("; "))
+                root.understood = ok ? (data.entendido.length > 0 ? qsTrc("atelier", "Vou usar: %1").arg(data.entendido.join("; "))
                                                                   : qsTrc("atelier", "Sem indicação: vale o que a partitura diz e o que eu ouvir."))
                                      : message
+            } else if (key === "gravarDicasTomada") {
+                root.correctUnderstood = ok ? qsTrc("atelier", "Com esta correção vou usar: %1").arg(data.entendido.join("; ")) : message
             } else if (key === "recordStart") {
-                if (data === "ditado" || (data && data.kind === "ditado")) {
+                if (data && data.kind === "ditado") {
                     return
                 }
                 root.notice = ok ? "" : message
@@ -352,18 +391,27 @@ Item {
                 if (sendNow) {
                     root.send(data.id)
                 }
-            } else if (key === "gravarAlterar" || key === "gravarApagar" || key === "gravarArquivar") {
+            } else if (key === "gravarAlterar" || key === "gravarApagar" || key === "gravarArquivar" || key === "gravarRestaurar") {
                 root.notice = ok ? "" : message
                 if (ok && key === "gravarApagar") {
-                    root.info = qsTrc("atelier", "A gravação foi para a lixeira do Atelier.")
+                    root.info = qsTrc("atelier", "A gravação foi para a lixeira do Atelier. Para trazer de volta: Ver as apagadas > Restaurar.")
                 }
                 root.refresh()
             } else if (key === "gravarEnviar") {
+                const sent = root.sendingTakeId
+                root.sendingTakeId = ""
                 root.notice = ok ? "" : message
-                root.lastSummary = ok && data && data.transcricao ? data.transcricao.resumo : ""
-                if (ok) {
-                    root.refresh()
+                // Só uma proposta de verdade em vermelho faz desta gravação a "que está na partitura".
+                if (ok && root.bridge.hasProposal && data && data.transcricao) {
+                    root.lastTakeId = sent
+                    root.lastSummary = data.transcricao.resumo
+                    const t = data.take || root.takeById(sent)
+                    correctEditor.load(t ? t.dicas : {})
+                    root.checkCorrection()
+                } else {
+                    root.forgetSent()
                 }
+                root.refresh()
             } else if (key === "gravarEnviado") {
                 root.refresh()
             }
@@ -372,12 +420,19 @@ Item {
         function onProposalAccepted() {
             if (root.lastTakeId !== "") {
                 root.bridge.callTool("gravarEnviado", "POST", "/v1/voz2/takes/" + root.lastTakeId + "/enviado", {}, {})
-                root.lastTakeId = ""
-                root.lastSummary = ""
+                root.forgetSent()
+            }
+        }
+
+        function onHasProposalChanged() {
+            if (!root.bridge.hasProposal && root.sendingTakeId === "") {
+                root.forgetSent()   // rejeitada (ou desfeita): a gravação deixa de estar na partitura
             }
         }
 
         function onWorkIdChanged() {
+            root.forgetSent()
+            root.sendingTakeId = ""
             if (root.visible) {
                 root.refresh()
             }
@@ -412,13 +467,63 @@ Item {
                 maximumLineCount: 6
             }
 
+            // ------------------------------------------------------------ corrigir a gravação que está em vermelho
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: root.lastTakeId !== ""
+                spacing: 6
+
+                Lbl {
+                    text: qsTrc("atelier", "Corrigir esta gravação: %1").arg(root.takeById(root.lastTakeId) ? (root.takeById(root.lastTakeId).rotulo || qsTrc("atelier", "sem nome")) : "")
+                    bold: true
+                    maximumLineCount: 3
+                }
+
+                Lbl {
+                    text: qsTrc("atelier", "O que eu entendi está embaixo, junto de Aceitar e Rejeitar. Errei algo? Mude aqui e toque em Tentar de novo (a correção fica guardada nesta gravação).")
+                    dim: true
+                    maximumLineCount: 6
+                }
+
+                HintsEditor {
+                    id: correctEditor
+
+                    view: root
+                    nav: 30
+                    defaults: root.defaults
+                    onEdited: root.checkCorrection()
+                }
+
+                Lbl {
+                    visible: root.correctUnderstood !== ""
+                    text: root.correctUnderstood
+                    dim: true
+                    maximumLineCount: 12
+                }
+
+                Btn {
+                    Layout.fillWidth: true
+
+                    text: qsTrc("atelier", "Tentar de novo")
+                    accentButton: true
+                    enabled: root.ready && !root.recordingAny
+                    view: root
+                    nav: 40
+                    onClicked: root.retry()
+                }
+
+                SeparatorLine {
+                    Layout.fillWidth: true
+                }
+            }
+
             Lbl {
                 text: qsTrc("atelier", "Cante ou toque. Ouça; se gostar, envie para a partitura.")
                 dim: true
                 maximumLineCount: 4
             }
 
-            // ------------------------------------------------------------ o que vai gravar
+            // ------------------------------------------------------------ a próxima gravação
             Lbl {
                 text: qsTrc("atelier", "O que você vai gravar")
                 bold: true
@@ -426,13 +531,12 @@ Item {
 
             SubTabs {
                 model: [qsTrc("atelier", "Automático"), qsTrc("atelier", "Canto"), qsTrc("atelier", "Guitarra"), qsTrc("atelier", "Outro")]
-                currentIndex: ["auto", "canto", "guitarra", "outro"].indexOf(root.source)
+                currentIndex: root.sources.indexOf(root.source)
                 navigationPanel: root.navigationPanel
                 navigationRow: root.navigationRowStart + 1
-                onCurrentIndexChanged: root.source = ["auto", "canto", "guitarra", "outro"][currentIndex]
+                onCurrentIndexChanged: root.source = root.sources[currentIndex]
             }
 
-            // ------------------------------------------------------------ indicações
             Btn {
                 text: (root.hintsOpen ? "▾ " : "▸ ") + qsTrc("atelier", "Indicações (se quiser)")
                 view: root
@@ -452,102 +556,19 @@ Item {
                     maximumLineCount: 3
                 }
 
-                StyledDropdown {
-                    id: meterPicker
-
-                    Layout.fillWidth: true
-
-                    model: {
-                        const list = [{ "text": root.defaults.time_signature ? qsTrc("atelier", "Compasso %1 (partitura)").arg(root.defaults.time_signature)
-                                                                              : qsTrc("atelier", "Compasso: da partitura"), "value": "" }]
-                        for (let i = 0; i < root.meters.length; ++i) {
-                            list.push({ "text": root.meters[i], "value": root.meters[i] })
-                        }
-                        return list
-                    }
-                    currentIndex: root.hMeter === "" ? 0 : root.meters.indexOf(root.hMeter) + 1
-
-                    navigation.panel: root.navigationPanel
-                    navigation.row: root.navigationRowStart + 3
-
-                    onActivated: function(index, value) {
-                        meterPicker.currentIndex = index
-                        root.hMeter = value
-                        root.checkHints()
-                    }
+                Lbl {
+                    text: qsTrc("atelier", "Valem para a próxima gravação e ficam guardadas com ela.")
+                    dim: true
+                    maximumLineCount: 3
                 }
 
-                StyledDropdown {
-                    id: tempoPicker
+                HintsEditor {
+                    id: nextEditor
 
-                    Layout.fillWidth: true
-
-                    model: [{ "text": root.defaults.bpm ? qsTrc("atelier", "Andamento %1 (partitura)").arg(Math.round(root.defaults.bpm))
-                                                        : qsTrc("atelier", "Andamento: da partitura"), "value": "" },
-                            { "text": qsTrc("atelier", "Lento"), "value": "lento" },
-                            { "text": qsTrc("atelier", "Médio"), "value": "médio" },
-                            { "text": qsTrc("atelier", "Rápido"), "value": "rápido" },
-                            { "text": qsTrc("atelier", "Um número…"), "value": "numero" }]
-                    currentIndex: ["", "lento", "médio", "rápido", "numero"].indexOf(root.hTempo)
-
-                    navigation.panel: root.navigationPanel
-                    navigation.row: root.navigationRowStart + 4
-
-                    onActivated: function(index, value) {
-                        tempoPicker.currentIndex = index
-                        root.hTempo = value
-                        root.checkHints()
-                    }
-                }
-
-                TextBox {
-                    visible: root.hTempo === "numero"
-                    hint: qsTrc("atelier", "Batidas por minuto, ex.: 72")
                     view: root
-                    nav: 5
-                    value: root.hTempoNumber
-                    onValueChanged: root.hTempoNumber = value
-                    onTextEditingFinished: root.checkHints()
-                }
-
-                StyledDropdown {
-                    id: feelPicker
-
-                    Layout.fillWidth: true
-
-                    model: [{ "text": qsTrc("atelier", "Balanço: não sei"), "value": "" }, { "text": qsTrc("atelier", "Reto"), "value": "reto" },
-                            { "text": qsTrc("atelier", "Swing"), "value": "swing" }, { "text": qsTrc("atelier", "Shuffle"), "value": "shuffle" },
-                            { "text": qsTrc("atelier", "Latino"), "value": "latino" }]
-                    currentIndex: ["", "reto", "swing", "shuffle", "latino"].indexOf(root.hFeel)
-
-                    navigation.panel: root.navigationPanel
-                    navigation.row: root.navigationRowStart + 6
-
-                    onActivated: function(index, value) {
-                        feelPicker.currentIndex = index
-                        root.hFeel = value
-                        root.checkHints()
-                    }
-                }
-
-                TextBox {
-                    hint: root.keyName(root.defaults.key_fifths, root.defaults.key_mode) !== ""
-                          ? qsTrc("atelier", "Tom (vazio: %1)").arg(root.keyName(root.defaults.key_fifths, root.defaults.key_mode))
-                          : qsTrc("atelier", "Tom, ex.: Ré menor")
-                    view: root
-                    nav: 7
-                    value: root.hKey
-                    onValueChanged: root.hKey = value
-                    onTextEditingFinished: root.checkHints()
-                }
-
-                TextBox {
-                    hint: qsTrc("atelier", "Em palavras, ex.: 12/8, blues lento")
-                    view: root
-                    nav: 8
-                    value: root.hText
-                    onValueChanged: root.hText = value
-                    onTextEditingFinished: root.checkHints()
+                    nav: 3
+                    defaults: root.defaults
+                    onEdited: root.checkHints()
                 }
 
                 Lbl {
@@ -558,7 +579,6 @@ Item {
                 }
             }
 
-            // ------------------------------------------------------------ metrônomo
             CheckBox {
                 Layout.fillWidth: true
 
@@ -566,7 +586,7 @@ Item {
                 checked: root.metronome
                 enabled: !root.recordingAny
                 navigation.panel: root.navigationPanel
-                navigation.row: root.navigationRowStart + 9
+                navigation.row: root.navigationRowStart + 10
                 onClicked: root.metronome = !root.metronome
             }
 
@@ -577,7 +597,7 @@ Item {
                 from: 0
                 to: 2
                 view: root
-                nav: 10
+                nav: 11
                 onValueChanged: root.countIn = value
             }
 
@@ -591,12 +611,12 @@ Item {
 
                     visible: !root.recording
                     orientation: Qt.Horizontal
-                    icon: IconCode.MICROPHONE
+                    icon: IconCode.RECORD_FILL
                     text: qsTrc("atelier", "Gravar")
                     accentButton: true
                     enabled: !!root.bridge && root.bridge.connected && !root.recordingAny && root.bridge.workId !== ""
                     view: root
-                    nav: 11
+                    nav: 12
                     onClicked: root.record()
                 }
 
@@ -609,7 +629,7 @@ Item {
                     text: qsTrc("atelier", "Parar")
                     accentButton: true
                     view: root
-                    nav: 11
+                    nav: 12
                     onClicked: root.stop()
                 }
 
@@ -617,7 +637,7 @@ Item {
                     visible: root.recording
                     text: qsTrc("atelier", "Cancelar")
                     view: root
-                    nav: 12
+                    nav: 13
                     onClicked: root.cancel()
                 }
             }
@@ -635,8 +655,6 @@ Item {
                 }
 
                 Rectangle {
-                    id: meter
-
                     Layout.fillWidth: true
                     Layout.preferredHeight: 8
                     radius: 4
@@ -657,6 +675,11 @@ Item {
                 }
             }
 
+            // "O cérebro não responde" (a ponte parou de perguntar pela gravação) e outros avisos com a gravação parada
+            NoticeStrip {
+                text: !root.recordingAny && root.rec.estado === "parado" && !!root.rec.aviso ? root.rec.aviso : ""
+            }
+
             Lbl {
                 visible: !!root.status && !!root.status.gravacao && root.status.gravacao.disponivel === false
                 text: root.status && root.status.gravacao ? (root.status.gravacao.mensagem || "") : ""
@@ -675,7 +698,7 @@ Item {
                 text: qsTrc("atelier", "Escolher um arquivo de áudio")
                 enabled: !!root.bridge && root.bridge.connected && !root.recordingAny && root.bridge.workId !== ""
                 view: root
-                nav: 13
+                nav: 14
                 onClicked: root.chooseFile()
             }
 
@@ -697,7 +720,7 @@ Item {
                     text: qsTrc("atelier", "Numa pauta nova")
                     accentButton: !root.useSelected
                     view: root
-                    nav: 14
+                    nav: 15
                     onClicked: root.useSelected = false
                 }
 
@@ -705,7 +728,7 @@ Item {
                     text: qsTrc("atelier", "Na pauta selecionada")
                     accentButton: root.useSelected
                     view: root
-                    nav: 15
+                    nav: 16
                     onClicked: root.useSelected = true
                 }
             }
@@ -720,7 +743,7 @@ Item {
                 currentIndex: 0
 
                 navigation.panel: root.navigationPanel
-                navigation.row: root.navigationRowStart + 16
+                navigation.row: root.navigationRowStart + 17
 
                 onActivated: function(index, value) {
                     instrumentPicker.currentIndex = index
@@ -733,38 +756,6 @@ Item {
                                           : qsTrc("atelier", "Começa no compasso 1. Para começar em outro lugar, selecione ali.")
                 dim: true
                 maximumLineCount: 4
-            }
-
-            // ------------------------------------------------------------ o que entendi (depois de enviar)
-            ColumnLayout {
-                Layout.fillWidth: true
-                visible: root.lastSummary !== ""
-                spacing: 6
-
-                Lbl {
-                    text: root.lastSummary
-                    bold: true
-                    maximumLineCount: 10
-                }
-
-                Lbl {
-                    text: qsTrc("atelier", "Errei algo? Abra as Indicações, corrija (compasso, andamento...) e toque em Tentar de novo.")
-                    dim: true
-                    maximumLineCount: 4
-                }
-
-                Btn {
-                    Layout.fillWidth: true
-
-                    text: qsTrc("atelier", "Tentar de novo")
-                    enabled: root.ready && !root.recordingAny
-                    view: root
-                    nav: 17
-                    onClicked: {
-                        root.hintsOpen = true
-                        root.retry()
-                    }
-                }
             }
 
             // ------------------------------------------------------------ as gravações
@@ -802,27 +793,27 @@ Item {
                     }
 
                     Lbl {
-                        text: (phoneRow.modelData.rotulo || phoneRow.modelData.titulo) + "  ·  " + qsTrc("atelier", "do celular")
+                        text: root.joinParts([phoneRow.modelData.rotulo || phoneRow.modelData.titulo, phoneRow.modelData.papel, qsTrc("atelier", "do celular")])
                         bold: true
-                        wrapMode: Text.WrapAnywhere
+                        wrapMode: Text.Wrap
                         maximumLineCount: 3
                     }
 
                     Lbl {
-                        text: [phoneRow.modelData.papel, root.sourceName(phoneRow.modelData.fonte), root.shortDate(phoneRow.modelData.criado)]
-                              .filter(function(x) { return x !== "" }).join(" · ")
+                        text: root.joinParts([root.sourceName(phoneRow.modelData.fonte), root.shortDate(phoneRow.modelData.criado)])
                         dim: true
                         maximumLineCount: 2
                     }
 
                     TextBox {
-                        hint: qsTrc("atelier", "Nome (ex.: introdução)")
+                        hint: qsTrc("atelier", "Nome (ex.: tema da ponte)")
                         view: root
                         nav: 200 + phoneRow.index * 10
-                        value: phoneRow.modelData.rotulo
+                        value: phoneRow.modelData.rotulo || phoneRow.modelData.titulo
                         onTextEditingFinished: function(newTextValue) {
-                            if (String(newTextValue).trim() !== "" && String(newTextValue).trim() !== phoneRow.modelData.rotulo) {
-                                root.bringPhone(phoneRow.modelData, String(newTextValue), false)
+                            const name = String(newTextValue).trim()
+                            if (name !== "" && name !== (phoneRow.modelData.rotulo || phoneRow.modelData.titulo)) {
+                                root.bringPhone(phoneRow.modelData, name, false)
                             }
                         }
                     }
@@ -835,6 +826,7 @@ Item {
                             orientation: Qt.Horizontal
                             icon: root.isPlaying(phoneRow.modelData.id) ? IconCode.STOP : IconCode.PLAY
                             text: root.isPlaying(phoneRow.modelData.id) ? qsTrc("atelier", "Parar") : qsTrc("atelier", "Ouvir")
+                            enabled: !root.recordingAny || root.isPlaying(phoneRow.modelData.id)
                             view: root
                             nav: 201 + phoneRow.index * 10
                             onClicked: root.play(phoneRow.modelData.id, true)
@@ -870,6 +862,8 @@ Item {
                     required property var modelData
                     required property int index
 
+                    readonly property bool inScore: root.lastTakeId === takeRow.modelData.id
+
                     Layout.fillWidth: true
                     spacing: 4
 
@@ -878,17 +872,19 @@ Item {
                     }
 
                     Lbl {
-                        text: (takeRow.modelData.rotulo !== "" ? takeRow.modelData.rotulo : qsTrc("atelier", "Gravação sem nome"))
-                              + (takeRow.modelData.origem === "celular" ? "  ·  " + qsTrc("atelier", "do celular") : "")
-                              + (takeRow.modelData.status === "enviado" ? "  ·  " + qsTrc("atelier", "enviada") : "")
+                        text: root.joinParts([takeRow.modelData.rotulo !== "" ? takeRow.modelData.rotulo : qsTrc("atelier", "Gravação sem nome"),
+                                              takeRow.modelData.papel,
+                                              takeRow.modelData.origem === "celular" ? qsTrc("atelier", "do celular") : "",
+                                              takeRow.modelData.status === "enviado" ? qsTrc("atelier", "enviada") : "",
+                                              takeRow.inScore ? qsTrc("atelier", "em vermelho na partitura") : ""])
                         bold: true
-                        wrapMode: Text.WrapAnywhere
+                        wrapMode: Text.Wrap
                         maximumLineCount: 3
                     }
 
                     Lbl {
-                        text: [root.clock(takeRow.modelData.segundos), root.sourceName(takeRow.modelData.fonte), takeRow.modelData.metronomo ? qsTrc("atelier", "com metrônomo") : "",
-                               root.shortDate(takeRow.modelData.criado)].filter(function(x) { return x !== "" }).join(" · ")
+                        text: root.joinParts([root.clock(takeRow.modelData.segundos), takeRow.modelData.metronomo ? qsTrc("atelier", "com metrônomo") : "",
+                                              root.shortDate(takeRow.modelData.criado)])
                         dim: true
                         maximumLineCount: 2
                     }
@@ -903,25 +899,49 @@ Item {
                         }
                     }
 
-                    StyledDropdown {
-                        id: rolePicker
-
+                    ColumnLayout {
                         Layout.fillWidth: true
+                        spacing: 4
 
-                        model: root.roleModel()
-                        currentIndex: Math.max(0, root.roles.indexOf(takeRow.modelData.papel) + 1)
+                        StyledDropdown {
+                            id: rolePicker
 
-                        navigation.panel: root.navigationPanel
-                        navigation.row: root.navigationRowStart + 401 + takeRow.index * 10
+                            Layout.fillWidth: true
 
-                        onActivated: function(index, value) {
-                            rolePicker.currentIndex = index
-                            root.setRole(takeRow.modelData, value)
+                            model: root.roleModel()
+                            currentIndex: Math.max(0, root.roles.indexOf(takeRow.modelData.papel) + 1)
+
+                            navigation.panel: root.navigationPanel
+                            navigation.row: root.navigationRowStart + 401 + takeRow.index * 10
+
+                            onActivated: function(index, value) {
+                                rolePicker.currentIndex = index
+                                root.setRole(takeRow.modelData, value)
+                            }
+                        }
+
+                        StyledDropdown {
+                            id: sourcePicker
+
+                            Layout.fillWidth: true
+
+                            model: root.sourceModel()
+                            currentIndex: Math.max(0, root.sources.indexOf(takeRow.modelData.fonte))
+
+                            navigation.panel: root.navigationPanel
+                            navigation.row: root.navigationRowStart + 401 + takeRow.index * 10
+                            navigation.column: 1
+
+                            onActivated: function(index, value) {
+                                sourcePicker.currentIndex = index
+                                root.setSource(takeRow.modelData, value)
+                            }
                         }
                     }
 
+                    // O último "Entendi" desta gravação (a que está em vermelho mostra o dela embaixo, junto de Aceitar)
                     Lbl {
-                        visible: !!takeRow.modelData.resumo
+                        visible: !!takeRow.modelData.resumo && !takeRow.inScore
                         text: takeRow.modelData.resumo || ""
                         dim: true
                         maximumLineCount: 4
@@ -935,6 +955,7 @@ Item {
                             orientation: Qt.Horizontal
                             icon: root.isPlaying(takeRow.modelData.id) ? IconCode.STOP : IconCode.PLAY
                             text: root.isPlaying(takeRow.modelData.id) ? qsTrc("atelier", "Parar") : qsTrc("atelier", "Ouvir")
+                            enabled: !root.recordingAny || root.isPlaying(takeRow.modelData.id)
                             view: root
                             nav: 402 + takeRow.index * 10
                             onClicked: root.play(takeRow.modelData.id, false)
@@ -943,7 +964,7 @@ Item {
                         Btn {
                             text: qsTrc("atelier", "Enviar para a partitura")
                             accentButton: true
-                            enabled: root.ready && !root.recordingAny
+                            enabled: root.ready && !root.recordingAny && !takeRow.inScore
                             view: root
                             nav: 403 + takeRow.index * 10
                             onClicked: root.send(takeRow.modelData.id)
@@ -951,11 +972,48 @@ Item {
 
                         Btn {
                             text: qsTrc("atelier", "Apagar")
-                            toolTipTitle: qsTrc("atelier", "Vai para a lixeira do Atelier (dá para voltar)")
+                            toolTipTitle: qsTrc("atelier", "Vai para a lixeira do Atelier: Ver as apagadas > Restaurar traz de volta")
+                            enabled: !takeRow.inScore
                             view: root
                             nav: 404 + takeRow.index * 10
                             onClicked: root.remove(takeRow.modelData)
                         }
+                    }
+                }
+            }
+
+            // ------------------------------------------------------------ as apagadas (a lixeira)
+            Btn {
+                visible: root.deleted.length > 0
+                text: (root.showDeleted ? "▾ " : "▸ ") + qsTrc("atelier", "Ver as apagadas (%1)").arg(root.deleted.length)
+                view: root
+                nav: 900
+                onClicked: root.showDeleted = !root.showDeleted
+            }
+
+            Repeater {
+                model: root.showDeleted ? root.deleted : []
+
+                delegate: RowLayout {
+                    id: deletedRow
+
+                    required property var modelData
+                    required property int index
+
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Lbl {
+                        text: root.joinParts([deletedRow.modelData.rotulo || qsTrc("atelier", "Gravação sem nome"), root.shortDate(deletedRow.modelData.criado)])
+                        dim: true
+                        maximumLineCount: 2
+                    }
+
+                    Btn {
+                        text: qsTrc("atelier", "Restaurar")
+                        view: root
+                        nav: 901 + deletedRow.index
+                        onClicked: root.restore(deletedRow.modelData)
                     }
                 }
             }

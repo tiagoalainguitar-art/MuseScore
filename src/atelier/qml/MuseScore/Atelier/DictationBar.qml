@@ -232,6 +232,6 @@ ColumnLayout {
         text: root.installed ? qsTrc("atelier", "Toque no microfone, fale e toque de novo. Windows + H também dita direto na caixa.")
                              : qsTrc("atelier", "Dica: Windows + H dita direto na caixa de pedido.")
         dim: true
-        maximumLineCount: 2
+        maximumLineCount: 5
     }
 }

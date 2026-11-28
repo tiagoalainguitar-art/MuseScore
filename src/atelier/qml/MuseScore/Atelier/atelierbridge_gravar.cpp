@@ -43,10 +43,21 @@ void AtelierBridge::startRecording(const QString& kind, const QVariantMap& body)
 {
     const bool dictation = kind == QLatin1String("ditado");
     const QString path = dictation ? QStringLiteral("/v1/dictation/gravar/iniciar") : QStringLiteral("/v1/voz2/gravacao/iniciar");
-    callApi("POST", path, QJsonDocument(QJsonObject::fromVariantMap(body)), [this, kind](int status, const QJsonDocument& json) {
+    QVariantMap request = body;
+    const QString owner = request.take(QStringLiteral("owner")).toString();
+    if (dictation) {
+        m_dictationOwner = owner.isEmpty() ? QStringLiteral("dictationChat") : owner;
+    }
+    callApi("POST", path, QJsonDocument(QJsonObject::fromVariantMap(request)), [this, kind, owner](int status, const QJsonDocument& json) {
         if (status != 200) {
+            if (kind == QLatin1String("ditado")) {
+                m_dictationOwner.clear();
+            }
             refreshRecorder();
-            finishTool(QStringLiteral("recordStart"), false, QVariant(kind), apiError(status, json));
+            // "aparelho": o erro é do microfone ou do sistema de áudio (aí vale sugerir "Escolher áudio")
+            const QString message = apiError(status, json);
+            const bool device = message.contains(QStringLiteral("microfone")) || message.contains(QStringLiteral("sistema de áudio"));
+            finishTool(QStringLiteral("recordStart"), false, QVariantMap { { "kind", kind }, { "owner", owner }, { "aparelho", device } }, message);
             return;
         }
         QVariantMap state = json.object().toVariantMap();
@@ -58,7 +69,8 @@ void AtelierBridge::startRecording(const QString& kind, const QVariantMap& body)
         m_recorderFailures = 0;
         m_recorderTimer.start(RECORDER_POLL_MS);
         // As gravações que ficaram pela metade (o cérebro caiu) voltam como tomadas "(recuperada)": a lista se atualiza.
-        const QVariantMap result { { "kind", kind }, { "recuperadas", json.object().value(QStringLiteral("recuperadas")).toArray().size() } };
+        const QVariantMap result { { "kind", kind }, { "owner", owner },
+                                   { "recuperadas", json.object().value(QStringLiteral("recuperadas")).toArray().size() } };
         finishTool(QStringLiteral("recordStart"), true, QVariant(result), QString());
     });
 }
@@ -81,11 +93,69 @@ void AtelierBridge::pollRecorder()
         }
         m_recorderFailures = 0;
         const QVariantMap state = json.object().toVariantMap();
-        setRecorder(state);
         if (state.value("estado").toString() == QLatin1String("parado")) {
             m_recorderTimer.stop();
+            if (!m_dictationStopping) {
+                m_dictationOwner.clear();   // nenhum ditado gravando: ninguém espera o texto
+            }
+        }
+        setRecorder(state);
+    });
+}
+
+void AtelierBridge::checkRecorderOnOpen()
+{
+    // Uma consulta só, sem aviso se o cérebro ainda não ligou. Um ditado que ficou gravando (o painel foi fechado e aberto
+    // de novo) volta à tela com "Parar o ditado"; o texto vai para a Conversa.
+    callApi("GET", QString::fromLatin1(RECORDER_STATE_PATH), QJsonDocument(), [this](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            return;
+        }
+        const QVariantMap state = json.object().toVariantMap();
+        if (state.value("estado").toString() == QLatin1String("parado")) {
+            return;
+        }
+        if (state.value("finalidade").toString() == QLatin1String("ditado") && m_dictationOwner.isEmpty()) {
+            m_dictationOwner = QStringLiteral("dictationChat");
+        }
+        setRecorder(state);
+        m_recorderFailures = 0;
+        if (!m_recorderTimer.isActive()) {
+            m_recorderTimer.start(RECORDER_POLL_MS);
         }
     });
+}
+
+void AtelierBridge::stopDictation()
+{
+    if (m_dictationStopping) {
+        return;
+    }
+    const QString owner = m_dictationOwner.isEmpty() ? QStringLiteral("dictationChat") : m_dictationOwner;
+    // A espera cresce com a fala: o Whisper leva mais ou menos o tempo do áudio, mais o tempo de abrir o modelo.
+    const int timeoutMs = 60000 + 4000 * static_cast<int>(m_recorder.value("segundos").toDouble());
+    m_dictationStopping = true;
+    emit recorderChanged();
+    m_recorderTimer.stop();
+    callApi("POST", QStringLiteral("/v1/dictation/gravar/parar"), jsonOf({ { "vocabulario", workTitle() } }),
+            [this, owner](int status, const QJsonDocument& json) {
+        m_dictationStopping = false;
+        if (status == 200) {
+            m_dictationOwner.clear();   // o campo só deixa de ser o dono quando o texto chegou
+        }
+        emit recorderChanged();
+        refreshRecorder();
+        if (status == 0 && json.isNull()) {
+            finishTool(owner, false, QVariant(),
+                       tr("O ditado demorou demais para escrever (ou o cérebro não respondeu). Tente uma fala mais curta, ou dite em partes."));
+            return;
+        }
+        if (status != 200) {
+            finishTool(owner, false, QVariant(), apiError(status, json));
+            return;
+        }
+        finishTool(owner, true, QVariant(json.object().toVariantMap()), QString());
+    }, timeoutMs);
 }
 
 void AtelierBridge::refreshRecorder()
@@ -112,7 +182,12 @@ void AtelierBridge::stopRecording()
 void AtelierBridge::cancelRecording()
 {
     m_recorderTimer.stop();
-    callApi("POST", QStringLiteral("/v1/voz2/gravacao/cancelar"), jsonOf(QJsonObject()), [this](int status, const QJsonDocument& json) {
+    const bool dictation = m_recorder.value("finalidade").toString() == QLatin1String("ditado");
+    if (dictation) {
+        m_dictationOwner.clear();
+    }
+    const QString path = dictation ? QStringLiteral("/v1/dictation/gravar/cancelar") : QStringLiteral("/v1/voz2/gravacao/cancelar");
+    callApi("POST", path, jsonOf(QJsonObject()), [this](int status, const QJsonDocument& json) {
         if (status == 200) {
             setRecorder(json.object().toVariantMap());
         } else {

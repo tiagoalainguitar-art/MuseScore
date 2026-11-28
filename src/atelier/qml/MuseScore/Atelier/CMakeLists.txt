@@ -47,6 +47,7 @@ qt_add_qml_module(atelier_qml
         BigBandView.qml
         BigBandBox.qml
         GravarView.qml
+        HintsEditor.qml
     IMPORTS
         TARGET muse_ui_qml
         TARGET muse_uicomponents_qml
