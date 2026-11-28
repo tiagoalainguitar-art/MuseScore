@@ -432,7 +432,7 @@ Item {
                     }
 
                     Btn {
-                        text: root.gap > 0 ? qsTrc("atelier", "Preencher os %1 compassos entre A e B").arg(root.gap) : qsTrc("atelier", "Preencher o espaço entre A e B")
+                        text: root.gap > 0 ? qsTrc("atelier", "Preencher o vão (%1 compassos)").arg(root.gap) : qsTrc("atelier", "Preencher o vão")
                         accentButton: root.transitionMode === "preencher"
                         enabled: root.gap > 0
                         view: root
@@ -453,7 +453,7 @@ Item {
                 }
 
                 Stepper {
-                    label: qsTrc("atelier", "Opções para escolher")
+                    label: qsTrc("atelier", "Quantas opções")
                     value: root.transVariants
                     from: 1
                     to: 3
@@ -866,7 +866,7 @@ Item {
                 }
 
                 Stepper {
-                    label: qsTrc("atelier", "Opções para escolher")
+                    label: qsTrc("atelier", "Quantas opções")
                     value: root.counterVariants
                     from: 1
                     to: 3
