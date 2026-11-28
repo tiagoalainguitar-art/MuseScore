@@ -130,6 +130,7 @@ signals:
     void workSavedChanged();
     void messagesChanged();
     void decisionsChanged();
+    void decisionAdded();   // a decisão foi gravada no caderno (a tela pode limpar o campo)
     void notebookNoticeChanged();
     void modeChanged();
     void instrumentsChanged();
@@ -218,6 +219,8 @@ private:
 
     // obra e caderno
     QString m_workId;
+    bool m_instrumentsLoading = false;
+    bool m_usageLoading = false;
     bool m_workSaved = true;
     bool m_workIdUnpersisted = false;   // o id acabou de ser criado e ainda não está no arquivo da obra
     QString m_pendingCommand;           // pedido enviado e ainda sem resposta (aparece no chat)

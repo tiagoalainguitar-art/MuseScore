@@ -144,8 +144,14 @@ Item {
             navigation.panel: root.navigationPanel
             navigation.row: root.navigationRowStart + 1
 
-            onClicked: {
-                root.bridge.addDecision(root.decisionText)
+            onClicked: root.bridge.addDecision(root.decisionText)
+        }
+
+        Connections {
+            target: root.bridge
+
+            // O campo só é limpo depois que o cérebro gravou a decisão; se falhar, o texto fica.
+            function onDecisionAdded() {
                 root.decisionText = ""
             }
         }

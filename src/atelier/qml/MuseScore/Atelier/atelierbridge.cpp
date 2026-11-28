@@ -243,6 +243,13 @@ void AtelierBridge::onHealthFinished(QNetworkReply* reply)
     const QJsonObject json = QJsonDocument::fromJson(reply->readAll()).object();
     if (json.value(QStringLiteral("status")).toString() == QLatin1String("ok")) {
         setConnected(true, json.value(QStringLiteral("model")).toString());
+        // O que falhou na primeira vez (cérebro ainda subindo) é tentado de novo a cada batida de saúde.
+        if (m_instruments.isEmpty() && !m_instrumentsLoading) {
+            loadInstruments();
+        }
+        if (m_monthSpend.isEmpty() && !m_usageLoading) {
+            refreshUsage();
+        }
     } else {
         setConnected(false);
     }
@@ -470,7 +477,6 @@ void AtelierBridge::onProposalFinished(QNetworkReply* reply)
     }
     // Tira a seleção para o vermelho da proposta aparecer (notas selecionadas ficam azuis).
     notation->interaction()->clearSelection();
-    setCommand(QString());
 
     // Texto do painel: explicação, referências e avisos.
     QString text = json.value(QStringLiteral("explanation")).toString().trimmed();
@@ -991,6 +997,7 @@ void AtelierBridge::addDecision(const QString& text)
         }
         noteNotebookWrite();
         reloadNotebook();
+        emit decisionAdded();
     });
 }
 
@@ -1026,7 +1033,9 @@ void AtelierBridge::setMode(const QString& mode)
 
 void AtelierBridge::refreshUsage()
 {
+    m_usageLoading = true;
     callApi("GET", QStringLiteral("/v1/usage"), QJsonDocument(), [this](int status, const QJsonDocument& json) {
+        m_usageLoading = false;
         if (status != 200) {
             return;
         }
@@ -1040,7 +1049,9 @@ void AtelierBridge::refreshUsage()
 
 void AtelierBridge::loadInstruments()
 {
+    m_instrumentsLoading = true;
     callApi("GET", QStringLiteral("/v1/instruments"), QJsonDocument(), [this](int status, const QJsonDocument& json) {
+        m_instrumentsLoading = false;
         if (status != 200) {
             return;
         }
@@ -1259,6 +1270,10 @@ void AtelierBridge::saveFormation(const QString& name)
         setFormationNotice(tr("Escreva um nome para a formação."));
         return;
     }
+    if (trimmed.contains(QLatin1Char('/')) || trimmed.contains(QLatin1Char('\\'))) {
+        setFormationNotice(tr("O nome da formação não pode ter barra (/)."));
+        return;
+    }
     const QVariantList chosen = formation();
     if (chosen.isEmpty()) {
         setFormationNotice(tr("Escolha pelo menos um instrumento antes de salvar."));
@@ -1282,6 +1297,10 @@ void AtelierBridge::saveFormation(const QString& name)
 void AtelierBridge::deleteFormation(const QString& name)
 {
     if (name.isEmpty()) {
+        return;
+    }
+    if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))) {
+        setFormationNotice(tr("O nome da formação não pode ter barra (/)."));
         return;
     }
     callApi("DELETE", QStringLiteral("/v1/formations/") + encoded(name), QJsonDocument(), [this, name](int status, const QJsonDocument& json) {
@@ -1622,7 +1641,6 @@ void AtelierBridge::autotestStep()
     case 3:
         autotestLog(QStringLiteral("2 apos rejeitar:     ") + autotestSnapshot());
         autotestSelect(notation);   // desfazer pode ter limpado a seleção
-        setCommand(command);        // o painel limpa o pedido depois de enviar
         sendSelection();
         break;
     case 4:
