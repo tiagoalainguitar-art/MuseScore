@@ -100,6 +100,7 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     Q_PROPERTY(int testTab READ testTab CONSTANT)
     Q_PROPERTY(int testWidth READ testWidth CONSTANT)
     Q_PROPERTY(int testSection READ testSection CONSTANT)
+    Q_PROPERTY(bool testQml READ testQml CONSTANT)
 
     QML_ELEMENT
 
@@ -151,6 +152,7 @@ public:
     QString restoredNote() const { return m_restoredNote; }
     int testTab() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_ABA") ? qEnvironmentVariableIntValue("ATELIER_AUTOTEST_ABA") : -1; }
     int testWidth() const { return qEnvironmentVariableIntValue("ATELIER_AUTOTEST_LARGURA"); }
+    bool testQml() const { return qEnvironmentVariable("ATELIER_AUTOTEST_MODE") == QLatin1String("qml") && qEnvironmentVariableIsSet("ATELIER_AUTOTEST"); }
     int testSection() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_SECAO") ? qEnvironmentVariableIntValue("ATELIER_AUTOTEST_SECAO") : -1; }
     bool toolBusy() const { return m_toolBusy; }
     QString toolLabel() const { return m_toolLabel; }
@@ -213,7 +215,8 @@ public:
     Q_INVOKABLE QString selectionText() const;                   // "Compassos 3 a 6 · Violino, Viola" (vazio: nada selecionado)
     Q_INVOKABLE QVariantMap targetPart() const;                  // a primeira pauta selecionada: token, name, instrument, staves
     Q_INVOKABLE QString chooseFile(const QString& title, const QStringList& extensions);
-    Q_INVOKABLE void openFolder(const QString& path);
+    Q_INVOKABLE QString chooseFolder(const QString& title);
+    Q_INVOKABLE void openFolder(const QString& path);   // mostra o arquivo (ou a pasta) no Explorer do Windows
     Q_INVOKABLE void chooseLibraryFolder();
     Q_INVOKABLE void setLibraryFolder(const QString& path);
     Q_INVOKABLE void startJob(const QString& path, const QVariantMap& body);   // indexar a biblioteca ou gerar guias, acompanhando o andamento
@@ -221,6 +224,10 @@ public:
     Q_INVOKABLE QString workTitle() const;
     Q_INVOKABLE QVariantList partList() const;                                   // as pautas da obra: token, name
     Q_INVOKABLE void sendCommandToChat(const QString& text, const QString& mode);   // põe o pedido na caixa do chat e mostra a aba Chat
+    Q_INVOKABLE void autotestNote(const QString& line);
+    Q_INVOKABLE QString autotestEnv(const QString& name) const;                  // só para o teste automático: uma variável de ambiente                          // só para o teste automático: uma linha no log
+    Q_INVOKABLE void showTab(int index);                                         // pede ao painel para mostrar uma aba
+    Q_INVOKABLE void showTransition();                                           // mostra Compor, na parte "Ligar" (A e B já marcados)
     Q_INVOKABLE void selectMeasuresByNumber(int firstNumber, int lastNumber);    // seleciona os compassos (número impresso) em todas as pautas
 
 signals:
@@ -259,7 +266,9 @@ signals:
     void restoredNoteChanged();
     void ideaCreated();      // a ideia foi guardada (a tela pode limpar o campo)
     void ideaSentToChat();   // o painel pode mostrar a aba Chat
-    void tabRequested(int index);   // só para o teste automático: volta para uma aba depois de o roteiro terminar
+    void tabRequested(int index);   // o painel mostra essa aba (posição no StackLayout)
+    void transitionRequested();     // a aba Compor mostra a parte "Ligar"
+    void qmlTestTick();             // só para o teste automático "qml": o roteiro do painel dá mais um passo
 
 private:
     static constexpr int POLL_INTERVAL_MS = 5000;

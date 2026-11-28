@@ -2647,7 +2647,7 @@ void AtelierBridge::autotestStep()
         return;
     }
     if (mode == QLatin1String("inserir") || mode == QLatin1String("compor") || mode == QLatin1String("biblioteca")
-        || mode == QLatin1String("voz") || mode == QLatin1String("reaper") || mode == QLatin1String("ferramentas")) {
+        || mode == QLatin1String("voz") || mode == QLatin1String("reaper") || mode == QLatin1String("ferramentas") || mode == QLatin1String("qml")) {
         autotestFerramentasStep(notation);
         return;
     }

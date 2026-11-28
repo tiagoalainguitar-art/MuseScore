@@ -50,6 +50,153 @@ Item {
         }
     }
 
+    // Só para o teste automático (ATELIER_AUTOTEST_MODE=qml): faz, pelas funções das próprias telas, o que o compositor faria
+    // tocando nos botões (Compor, Biblioteca, Voz e Reaper) e confere o que o cérebro respondeu. Cada passo escreve [ok] ou
+    // [FALHOU] no log do teste automático.
+    QtObject {
+        id: qmlTest
+
+        property bool finished: false
+        property int step: 0
+        property int warmUp: 0   // o roteiro só começa depois de uns 18 s (o painel e a partitura precisam estar prontos)
+        property int ticks: 0
+        property string waiting: ""
+        property var hit: ({ "key": "", "ok": false, "data": null, "message": "" })   // a resposta que se esperava
+
+        function note(ok, what, detail) {
+            atelierBridge.autotestNote("  [" + (ok ? "ok" : "FALHOU") + "] " + what + (detail ? ": " + detail : ""))
+        }
+
+        function wait(key) {
+            qmlTest.waiting = key
+            qmlTest.ticks = 0
+        }
+
+        function run() {
+            if (++qmlTest.warmUp < 5) {
+                if (qmlTest.warmUp === 1) {
+                    atelierBridge.autotestNote("  [roteiro da tela esquentando]")
+                }
+                return
+            }
+            if (qmlTest.waiting !== "") {
+                if (++qmlTest.ticks < 100) {
+                    return
+                }
+                qmlTest.note(false, "esperando a resposta de " + qmlTest.waiting)
+                qmlTest.waiting = ""
+            }
+            const last = qmlTest.hit
+            switch (qmlTest.step++) {
+            case 0:
+                atelierBridge.autotestNote("Q0 inicio pela tela")
+                voiceView.chordSource = 2
+                voiceView.chordText = "Cmaj7 | Am7 | Dm7 | G7"
+                voiceView.useSelected = false
+                voiceView.runChords()
+                qmlTest.wait("chords")
+                break
+            case 1:
+                qmlTest.note(last.ok && atelierBridge.hasProposal, "Voz: acordes do texto, pelo botão da tela", String(last.message).substring(0, 70))
+                atelierBridge.rejectProposal()
+                voiceView.runMap()
+                qmlTest.wait("map")
+                break
+            case 2:
+                qmlTest.note(last.ok && last.data.sections.length > 0, "Voz: mapa da peça, pelo botão da tela", String(last.message))
+                atelierBridge.setLibraryFolder(atelierBridge.autotestEnv("ATELIER_AUTOTEST_BIBLIOTECA"))
+                qmlTest.wait("pasta")
+                break
+            case 3:
+                qmlTest.note(last.ok, "Biblioteca: escolher a pasta", String(last.message))
+                atelierBridge.startJob("/v1/library/index", {})
+                qmlTest.wait("job")
+                break
+            case 4:
+                qmlTest.note(last.ok, "Biblioteca: ler a biblioteca", String(last.message))
+                libraryView.query = "violinos"
+                libraryView.runSearch()
+                qmlTest.wait("search")
+                break
+            case 5:
+                qmlTest.note(last.ok && last.data.resultados.length > 0 && libraryView.results !== null, "Biblioteca: procurar, pela função da tela", String(last.message))
+                atelierBridge.selectMeasuresByNumber(1, 4)
+                comporView.runAnalyze()
+                qmlTest.wait("analyze")
+                break
+            case 6:
+                qmlTest.note(last.ok && comporView.harmonyResult !== "", "Compor: analisar a harmonia, pela tela", String(last.message))
+                atelierBridge.selectMeasuresByNumber(3, 4)
+                atelierBridge.markTransition("a")
+                atelierBridge.selectMeasuresByNumber(5, 6)
+                atelierBridge.markTransition("b")
+                comporView.transitionMode = "inserir"
+                comporView.bridgeMeasures = 2
+                comporView.runTransition()
+                qmlTest.wait("transition")
+                break
+            case 7: {
+                qmlTest.note(last.ok && comporView.options.length >= 1, "Compor: ligar as seções, pela tela", String(last.message))
+                comporView.chooseOption(0)
+                qmlTest.note(atelierBridge.hasProposal, "Compor: 'Usar a opção 1' põe a ponte em vermelho")
+                const firstOption = comporView.optionsApplied
+                atelierBridge.rejectProposal()
+                qmlTest.note(firstOption && !atelierBridge.hasProposal, "Compor: Rejeitar desfaz")
+                comporView.runReview()
+                qmlTest.wait("review")
+                break
+            }
+            case 8:
+                qmlTest.note(last.ok && comporView.review !== null && comporView.review.comentarios.length > 0, "Compor: revisar, pela tela", String(last.message))
+                reaperView.exportReaper()
+                qmlTest.wait("reaperExport")
+                break
+            case 9:
+                qmlTest.note(last.ok && reaperView.result !== null, "Reaper: exportar, pelo botão da tela", String(last.message))
+                reaperView.pointTime = "00:00:05:00"
+                reaperView.pointLabel = "Corte para a rua"
+                reaperView.savePoint()
+                qmlTest.wait("sceneSave")
+                break
+            case 10:
+                qmlTest.note(last.ok && reaperView.scene !== null && reaperView.scene.pontos.length === 1, "Reaper: acrescentar um ponto da cena, pela tela", String(last.message))
+                reaperView.exportCinema()
+                qmlTest.wait("reaperExport")
+                break
+            case 11:
+                qmlTest.note(last.ok, "Reaper: exportar com os marcadores, pela tela", String(last.message))
+                atelierBridge.autotestNote("=== teste automatico terminou ===")
+                qmlTest.finished = true
+                break
+            default:
+                qmlTest.finished = true
+                break
+            }
+        }
+    }
+
+    Connections {
+        target: atelierBridge
+
+        function onQmlTestTick() {
+            if (!qmlTest.finished) {
+                try {
+                    qmlTest.run()
+                } catch (e) {
+                    atelierBridge.autotestNote("  [FALHOU] erro no roteiro da tela: " + e)
+                    qmlTest.finished = true
+                }
+            }
+        }
+
+        function onToolFinished(key, ok, data, message) {
+            if (key === qmlTest.waiting) {
+                qmlTest.hit = { "key": key, "ok": ok, "data": data, "message": message }
+                qmlTest.waiting = ""
+            }
+        }
+    }
+
     NavigationPanel {
         id: navPanel
         name: "AtelierPanel"
@@ -138,6 +285,9 @@ Item {
                 model: [
                     { "label": qsTrc("atelier", "Chat"), "stack": 0 },
                     { "label": qsTrc("atelier", "Compor"), "stack": 5 },
+                    { "label": qsTrc("atelier", "Biblioteca"), "stack": 6 },
+                    { "label": qsTrc("atelier", "Voz"), "stack": 7 },
+                    { "label": qsTrc("atelier", "Reaper"), "stack": 8 },
                     { "label": qsTrc("atelier", "Formação"), "stack": 1 },
                     { "label": qsTrc("atelier", "Caderno"), "stack": 2 },
                     { "label": qsTrc("atelier", "Ideias"), "stack": 3 },
@@ -200,9 +350,35 @@ Item {
             }
 
             ComporView {
+                id: comporView
+
                 bridge: atelierBridge
                 navigationPanel: navPanel
                 navigationRowStart: 100
+            }
+
+            LibraryView {
+                id: libraryView
+
+                bridge: atelierBridge
+                navigationPanel: navPanel
+                navigationRowStart: 2000
+            }
+
+            VoiceView {
+                id: voiceView
+
+                bridge: atelierBridge
+                navigationPanel: navPanel
+                navigationRowStart: 3000
+            }
+
+            ReaperView {
+                id: reaperView
+
+                bridge: atelierBridge
+                navigationPanel: navPanel
+                navigationRowStart: 4000
             }
         }
 

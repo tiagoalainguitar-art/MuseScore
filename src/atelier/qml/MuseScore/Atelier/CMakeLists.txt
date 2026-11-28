@@ -28,6 +28,9 @@ qt_add_qml_module(atelier_qml
         Stepper.qml
         OptionsList.qml
         ComporView.qml
+        LibraryView.qml
+        VoiceView.qml
+        ReaperView.qml
     IMPORTS
         TARGET muse_ui_qml
         TARGET muse_uicomponents_qml

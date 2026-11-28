@@ -96,6 +96,12 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
         });
     }
 
+    // O modo "qml" roda dentro do painel (AtelierPanel.qml): usa as funções das próprias telas, como os botões. Aqui não há o que fazer.
+    if (mode == QLatin1String("qml")) {
+        emit qmlTestTick();   // o relógio do teste continua; quem anda é o painel
+        return;
+    }
+
     // ---------------------------------------------------------------------------------------- inserir
     // Transição com compassos novos (insert_measures): a ponte entra entre A e B, com a armadura de A, numa única ação de
     // desfazer. Use com ui_inserir.musicxml (violino e violoncelo, 8 compassos, B em Sol maior) e o cérebro de teste.
@@ -572,6 +578,642 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
             check(QStringLiteral("o botao 'ir para os compassos' seleciona"), selectionText().contains(QStringLiteral("1 a 2")), selectionText());
         } break;
         case 22:
+            finish();
+            break;
+        default: m_autotestTimer.stop(); break;
+        }
+        return;
+    }
+
+    // ---------------------------------------------------------------------------------------- biblioteca
+    // O que o compositor faz na aba Biblioteca: escolher a pasta, ler os livros (tarefa em segundo plano com andamento),
+    // procurar com citação, mandar a obra, gerar e editar o guia, escrever e aprovar regras e cuidar do gosto.
+    // Use com o cérebro de teste e ATELIER_AUTOTEST_BIBLIOTECA (pasta com Livros\ e Partituras\).
+    if (mode == QLatin1String("biblioteca")) {
+        const auto data = [&result](const QString& key) { return result(key).value("data").toMap(); };
+        const auto isOk = [&result](const QString& key) { return result(key).value("ok").toBool(); };
+        const auto message = [&result](const QString& key) { return result(key).value("message").toString(); };
+        const QJsonObject noBody;
+        const auto startJobAndForget = [this](const QString& path, const QVariantMap& body) {
+            m_autotestMemo.remove(QStringLiteral("res:job"));
+            startJob(path, body);
+        };
+        switch (m_autotestStep++) {
+        case 0: {
+            const QString folder = qEnvironmentVariable("ATELIER_AUTOTEST_BIBLIOTECA");
+            log(QStringLiteral("B0 pasta da biblioteca: ") + folder);
+            m_autotestMemo.remove(QStringLiteral("res:pasta"));
+            setLibraryFolder(folder);
+        } break;
+        case 1:
+            if (waitTool(QStringLiteral("pasta"))) {
+                return;
+            }
+            check(QStringLiteral("escolher a pasta da biblioteca"), isOk(QStringLiteral("pasta")) && !m_libraryFolder.isEmpty(), message(QStringLiteral("pasta")));
+            startJobAndForget(QStringLiteral("/v1/library/index"), {});
+            break;
+        case 2:
+            check(QStringLiteral("durante a leitura aparece 'processando' com Cancelar"), m_toolBusy || m_autotestMemo.contains(QStringLiteral("res:job")), m_toolLabel);
+            break;
+        case 3: {
+            if (waitTool(QStringLiteral("job"))) {
+                return;
+            }
+            const QVariantMap result_ = data(QStringLiteral("job")).value("resultado").toMap();
+            check(QStringLiteral("ler a biblioteca: livro e partitura novos"), isOk(QStringLiteral("job")) && result_.value("novas").toInt() >= 2, message(QStringLiteral("job"))
+                  + QStringLiteral(" novas=") + result_.value("novas").toString());
+            check(QStringLiteral("o painel nao fica 'processando' depois"), !m_toolBusy);
+            log(QStringLiteral("  andamento visto pela ponte: feito=") + m_libraryJob.value("feito").toString() + QStringLiteral(" total=") + m_libraryJob.value("total").toString());
+            call(QStringLiteral("library"), QStringLiteral("GET"), QStringLiteral("/v1/library"), noBody, {});
+        } break;
+        case 4: {
+            if (waitTool(QStringLiteral("library"))) {
+                return;
+            }
+            const QVariantMap counts = data(QStringLiteral("library")).value("contagem").toMap();
+            check(QStringLiteral("a lista mostra 1 livro, 1 partitura e os trechos"), counts.value("livro").toInt() == 1 && counts.value("partitura").toInt() == 1 && counts.value("trechos").toInt() > 0,
+                  QString::number(counts.value("livro").toInt()) + QStringLiteral("/") + QString::number(counts.value("partitura").toInt()) + QStringLiteral("/") + QString::number(counts.value("trechos").toInt()));
+            call(QStringLiteral("search"), QStringLiteral("GET"), QStringLiteral("/v1/library/search?q=") + encoded(QStringLiteral("violinos dobram")) + QStringLiteral("&limite=8"), noBody, {});
+        } break;
+        case 5: {
+            if (waitTool(QStringLiteral("search"))) {
+                return;
+            }
+            const QVariantList hits = data(QStringLiteral("search")).value("resultados").toList();
+            check(QStringLiteral("procurar devolve trechos com citacao"), isOk(QStringLiteral("search")) && !hits.isEmpty() && !hits.first().toMap().value("citacao").toString().isEmpty(), message(QStringLiteral("search")));
+            if (!hits.isEmpty()) {
+                log(QStringLiteral("  primeira citacao: ") + hits.first().toMap().value("citacao").toString());
+            }
+            call(QStringLiteral("own"), QStringLiteral("POST"), QStringLiteral("/v1/library/own"), { { "work_id", m_workId }, { "title", "Obra de teste" } },
+                 { { "busy", true }, { "label", "Guardando a obra" }, { "musicxml", true } });
+        } break;
+        case 6:
+            if (waitTool(QStringLiteral("own"))) {
+                return;
+            }
+            check(QStringLiteral("mandar a obra aberta para a biblioteca"), isOk(QStringLiteral("own")), message(QStringLiteral("own")));
+            startJobAndForget(QStringLiteral("/v1/library/guide/generate"), { { "assuntos", QVariantList { QStringLiteral("cordas") } } });
+            break;
+        case 7:
+            cancelTool();   // o cérebro de teste demora 3 s por resposta da IA: ainda está escrevendo o guia
+            break;
+        case 8: {
+            if (waitTool(QStringLiteral("job"))) {
+                return;
+            }
+            check(QStringLiteral("Cancelar para de esperar a tarefa"), !isOk(QStringLiteral("job")) && message(QStringLiteral("job")).startsWith(QStringLiteral("Parei de esperar")) && !m_toolBusy,
+                  message(QStringLiteral("job")));
+            call(QStringLiteral("jobpeek"), QStringLiteral("GET"), QStringLiteral("/v1/library/job"), noBody, {});
+        } break;
+        case 9:
+            if (waitTool(QStringLiteral("jobpeek"))) {
+                return;
+            }
+            // O cérebro termina sozinho; espera para a próxima tarefa não ser recusada ("já há uma tarefa").
+            if (data(QStringLiteral("jobpeek")).value("rodando").toBool() && m_autotestMemo.value("espera").toInt() < 40) {
+                m_autotestMemo[QStringLiteral("espera")] = m_autotestMemo.value("espera").toInt() + 1;
+                call(QStringLiteral("jobpeek"), QStringLiteral("GET"), QStringLiteral("/v1/library/job"), noBody, {});
+                m_autotestStep -= 1;
+                return;
+            }
+            check(QStringLiteral("a tarefa que ficou para tras acabou sozinha no cerebro"), !data(QStringLiteral("jobpeek")).value("rodando").toBool());
+            startJobAndForget(QStringLiteral("/v1/library/guide/generate"), { { "assuntos", QVariantList { QStringLiteral("cordas") } } });
+            break;
+        case 10:
+            if (waitTool(QStringLiteral("job"))) {
+                return;
+            }
+            check(QStringLiteral("gerar o guia de cordas"), isOk(QStringLiteral("job")) && !data(QStringLiteral("job")).value("resultado").toMap().value("gerados").toList().isEmpty(), message(QStringLiteral("job")));
+            call(QStringLiteral("guide"), QStringLiteral("GET"), QStringLiteral("/v1/library/guide"), noBody, {});
+            break;
+        case 11: {
+            if (waitTool(QStringLiteral("guide"))) {
+                return;
+            }
+            bool exists = false;
+            for (const QVariant& g : data(QStringLiteral("guide")).value("assuntos").toList()) {
+                exists = exists || (g.toMap().value("id").toString() == QLatin1String("cordas") && g.toMap().value("existe").toBool());
+            }
+            check(QStringLiteral("o guia de cordas aparece como gerado, com estimativa de custo"), exists && !data(QStringLiteral("guide")).value("estimativa").toMap().isEmpty());
+            call(QStringLiteral("guideRead"), QStringLiteral("GET"), QStringLiteral("/v1/library/guide/cordas"), noBody, {});
+        } break;
+        case 12: {
+            if (waitTool(QStringLiteral("guideRead"))) {
+                return;
+            }
+            const QString text = data(QStringLiteral("guideRead")).value("texto").toString();
+            check(QStringLiteral("ver o guia: as regras vem com a citacao do livro"), text.contains(QStringLiteral("Violinos")) && text.contains(QStringLiteral("p.")), text.left(160));
+            call(QStringLiteral("guideSave"), QStringLiteral("PUT"), QStringLiteral("/v1/library/guide/cordas"), { { "texto", text + "- Regra minha: sempre divisi nos finais.\n" } }, {});
+        } break;
+        case 13:
+            if (waitTool(QStringLiteral("guideSave"))) {
+                return;
+            }
+            check(QStringLiteral("editar o guia"), isOk(QStringLiteral("guideSave")), message(QStringLiteral("guideSave")));
+            call(QStringLiteral("guideDelete"), QStringLiteral("DELETE"), QStringLiteral("/v1/library/guide/cordas"), noBody, {});
+            break;
+        case 14:
+            if (waitTool(QStringLiteral("guideDelete"))) {
+                return;
+            }
+            check(QStringLiteral("apagar o guia"), isOk(QStringLiteral("guideDelete")), message(QStringLiteral("guideDelete")));
+            call(QStringLiteral("ruleInterpret"), QStringLiteral("POST"), QStringLiteral("/v1/library/rules/interpret"), { { "texto", "trompetes não passam do Sol5" } },
+                 { { "busy", true }, { "label", "Entendendo a regra" } });
+            break;
+        case 15: {
+            if (waitTool(QStringLiteral("ruleInterpret"))) {
+                return;
+            }
+            const QVariantMap interp = data(QStringLiteral("ruleInterpret"));
+            check(QStringLiteral("entender a regra: mostra o que vai conferir"), isOk(QStringLiteral("ruleInterpret")) && !interp.value("verificacao").isNull() && !interp.value("descricao").toString().isEmpty(), message(QStringLiteral("ruleInterpret")));
+            log(QStringLiteral("  descricao: ") + interp.value("descricao").toString());
+            call(QStringLiteral("ruleCreate"), QStringLiteral("POST"), QStringLiteral("/v1/library/rules"),
+                 { { "texto", "trompetes não passam do Sol5" }, { "perfil", "orquestra" }, { "verificacao", QJsonObject::fromVariantMap(interp.value("verificacao").toMap()) } }, {});
+        } break;
+        case 16:
+            if (waitTool(QStringLiteral("ruleCreate"))) {
+                return;
+            }
+            check(QStringLiteral("guardar a regra (nasce aprovada)"), isOk(QStringLiteral("ruleCreate")) && data(QStringLiteral("ruleCreate")).value("estado").toString() == QLatin1String("aprovada"), message(QStringLiteral("ruleCreate")));
+            call(QStringLiteral("ruleSuggest"), QStringLiteral("POST"), QStringLiteral("/v1/library/rules/suggest"), { { "assunto", "cordas" } }, { { "busy", true }, { "label", "Procurando regras" } });
+            break;
+        case 17: {
+            if (waitTool(QStringLiteral("ruleSuggest"))) {
+                return;
+            }
+            const QVariantList created = data(QStringLiteral("ruleSuggest")).value("criadas").toList();
+            check(QStringLiteral("sugerir regras dos livros: todas nascem sugeridas"), isOk(QStringLiteral("ruleSuggest")) && !created.isEmpty() && created.first().toMap().value("estado").toString() == QLatin1String("sugerida"),
+                  message(QStringLiteral("ruleSuggest")));
+            if (!created.isEmpty()) {
+                m_autotestMemo[QStringLiteral("regra")] = created.first().toMap().value("id");
+                log(QStringLiteral("  fonte: ") + created.first().toMap().value("citacao").toString());
+                call(QStringLiteral("ruleAct"), QStringLiteral("POST"), QStringLiteral("/v1/library/rules/") + created.first().toMap().value("id").toString() + QStringLiteral("/approve"), noBody, {});
+            }
+        } break;
+        case 18:
+            if (waitTool(QStringLiteral("ruleAct"))) {
+                return;
+            }
+            check(QStringLiteral("aprovar uma regra sugerida"), isOk(QStringLiteral("ruleAct")) && data(QStringLiteral("ruleAct")).value("estado").toString() == QLatin1String("aprovada"), message(QStringLiteral("ruleAct")));
+            call(QStringLiteral("ruleAct"), QStringLiteral("PUT"), QStringLiteral("/v1/library/rules/") + m_autotestMemo.value("regra").toString(), { { "texto", "Trompetes não passam do Sol5 (editada)." } }, {});
+            break;
+        case 19:
+            if (waitTool(QStringLiteral("ruleAct"))) {
+                return;
+            }
+            check(QStringLiteral("editar o texto de uma regra"), isOk(QStringLiteral("ruleAct")) && data(QStringLiteral("ruleAct")).value("texto").toString().contains(QStringLiteral("editada")), message(QStringLiteral("ruleAct")));
+            call(QStringLiteral("ruleAct"), QStringLiteral("POST"), QStringLiteral("/v1/library/rules/") + m_autotestMemo.value("regra").toString() + QStringLiteral("/reject"), noBody, {});
+            break;
+        case 20:
+            if (waitTool(QStringLiteral("ruleAct"))) {
+                return;
+            }
+            check(QStringLiteral("recusar uma regra"), isOk(QStringLiteral("ruleAct")) && data(QStringLiteral("ruleAct")).value("estado").toString() == QLatin1String("recusada"), message(QStringLiteral("ruleAct")));
+            call(QStringLiteral("ruleAct"), QStringLiteral("DELETE"), QStringLiteral("/v1/library/rules/") + m_autotestMemo.value("regra").toString(), noBody, {});
+            break;
+        case 21:
+            if (waitTool(QStringLiteral("ruleAct"))) {
+                return;
+            }
+            check(QStringLiteral("apagar uma regra"), isOk(QStringLiteral("ruleAct")), message(QStringLiteral("ruleAct")));
+            call(QStringLiteral("tasteAct"), QStringLiteral("POST"), QStringLiteral("/v1/taste/items"), { { "texto", "Prefiro violas dobrando a melodia." } }, {});
+            break;
+        case 22:
+            if (waitTool(QStringLiteral("tasteAct"))) {
+                return;
+            }
+            check(QStringLiteral("acrescentar uma preferencia ao gosto"), isOk(QStringLiteral("tasteAct")) && data(QStringLiteral("tasteAct")).value("origem").toString() == QLatin1String("manual"), message(QStringLiteral("tasteAct")));
+            m_autotestMemo[QStringLiteral("item")] = data(QStringLiteral("tasteAct")).value("id");
+            call(QStringLiteral("tasteAct"), QStringLiteral("PUT"), QStringLiteral("/v1/taste/items/") + m_autotestMemo.value("item").toString(), { { "ativo", false } }, {});
+            break;
+        case 23:
+            if (waitTool(QStringLiteral("tasteAct"))) {
+                return;
+            }
+            check(QStringLiteral("desligar uma preferencia"), isOk(QStringLiteral("tasteAct")) && !data(QStringLiteral("tasteAct")).value("ativo").toBool(), message(QStringLiteral("tasteAct")));
+            call(QStringLiteral("tasteAct"), QStringLiteral("PUT"), QStringLiteral("/v1/taste/items/") + m_autotestMemo.value("item").toString(), { { "texto", "Prefiro violas dobrando a melodia, sem violoncelos." } }, {});
+            break;
+        case 24:
+            if (waitTool(QStringLiteral("tasteAct"))) {
+                return;
+            }
+            check(QStringLiteral("editar uma preferencia"), isOk(QStringLiteral("tasteAct")) && data(QStringLiteral("tasteAct")).value("texto").toString().contains(QStringLiteral("sem violoncelos")), message(QStringLiteral("tasteAct")));
+            call(QStringLiteral("taste"), QStringLiteral("GET"), QStringLiteral("/v1/taste"), noBody, {});
+            break;
+        case 25:
+            if (waitTool(QStringLiteral("taste"))) {
+                return;
+            }
+            check(QStringLiteral("a lista do gosto tem o item"), isOk(QStringLiteral("taste")) && data(QStringLiteral("taste")).value("itens").toList().size() == 1);
+            call(QStringLiteral("tasteSummarize"), QStringLiteral("POST"), QStringLiteral("/v1/taste/summarize"), noBody, { { "busy", true }, { "label", "Resumindo" } });
+            break;
+        case 26:
+            if (waitTool(QStringLiteral("tasteSummarize"))) {
+                return;
+            }
+            check(QStringLiteral("resumir sem correcoes suficientes explica em portugues"), !isOk(QStringLiteral("tasteSummarize")) && message(QStringLiteral("tasteSummarize")).contains(QStringLiteral("poucas")),
+                  message(QStringLiteral("tasteSummarize")));
+            call(QStringLiteral("tasteAct"), QStringLiteral("DELETE"), QStringLiteral("/v1/taste/items/") + m_autotestMemo.value("item").toString(), noBody, {});
+            break;
+        case 27:
+            if (waitTool(QStringLiteral("tasteAct"))) {
+                return;
+            }
+            check(QStringLiteral("apagar uma preferencia"), isOk(QStringLiteral("tasteAct")), message(QStringLiteral("tasteAct")));
+            m_autotestMemo.remove(QStringLiteral("res:pasta"));
+            setLibraryFolder(QString());
+            break;
+        case 28:
+            if (waitTool(QStringLiteral("pasta"))) {
+                return;
+            }
+            check(QStringLiteral("tirar a pasta da biblioteca"), isOk(QStringLiteral("pasta")) && m_libraryFolder.isEmpty(), message(QStringLiteral("pasta")));
+            setLibraryFolder(qEnvironmentVariable("ATELIER_AUTOTEST_BIBLIOTECA"));   // deixa a pasta escolhida para a captura de tela
+            break;
+        case 29:
+            finish();
+            break;
+        default: m_autotestTimer.stop(); break;
+        }
+        return;
+    }
+
+    // ---------------------------------------------------------------------------------------- voz
+    // O que o compositor faz na aba Voz: acordes do texto num piano novo (duas pautas), no piano que já existe (duas pautas)
+    // e numa pauta de uma só; melodia de um áudio; áudio com um pedido; acordes de um áudio e de uma foto; mapa da peça.
+    // Use com ui_voz.musicxml (piano de duas pautas e violino, 4 compassos), a pasta ATELIER_AUTOTEST_VOZ (melodia.wav,
+    // acordes.wav e cifra.png) e o cérebro de teste.
+    if (mode == QLatin1String("voz")) {
+        Score* score = notation->elements()->msScore();
+        const auto data = [&result](const QString& key) { return result(key).value("data").toMap(); };
+        const auto isOk = [&result](const QString& key) { return result(key).value("ok").toBool(); };
+        const auto message = [&result](const QString& key) { return result(key).value("message").toString(); };
+        const QString folder = qEnvironmentVariable("ATELIER_AUTOTEST_VOZ");
+        const auto file = [&folder](const QString& name) { return QDir::toNativeSeparators(folder + QStringLiteral("/") + name); };
+        const auto staves = [&score]() { return static_cast<int>(score->nstaves()); };
+        const auto opKinds = [](const QVariantMap& proposal) {
+            QStringList kinds;
+            for (const QVariant& op : proposal.value("operations").toList()) {
+                kinds.append(op.toMap().value("op").toString());
+            }
+            return kinds.join(QStringLiteral(","));
+        };
+        const auto partsInOp = [](const QVariantMap& proposal) {
+            // quantas pautas (<part id=...>) tem o MusicXML da última troca de compassos
+            int n = 0;
+            for (const QVariant& op : proposal.value("operations").toList()) {
+                if (op.toMap().value("op").toString() == QLatin1String("replace_region")) {
+                    n = op.toMap().value("musicxml").toString().count(QStringLiteral("<part id="));
+                }
+            }
+            return n;
+        };
+        const auto selectPart = [&notation](int partIdx, int firstIdx, int lastIdx) {
+            Score* s = notation->elements()->msScore();
+            Part* part = s->parts()[partIdx];
+            Measure* first = s->crMeasure(firstIdx);
+            Measure* last = s->crMeasure(lastIdx);
+            const staff_idx_t firstStaff = part->staves().front()->idx();
+            const staff_idx_t lastStaff = part->staves().back()->idx();
+            EngravingItem* a = first->first(SegmentType::ChordRest)->element(staff2track(firstStaff));
+            EngravingItem* b = last->first(SegmentType::ChordRest)->element(staff2track(lastStaff));
+            if (a && b && a->isChordRest() && b->isChordRest()) {
+                notation->interaction()->select({ toChordRest(a) }, SelectType::SINGLE, firstStaff);
+                notation->interaction()->select({ toChordRest(b) }, SelectType::RANGE, lastStaff);
+            }
+        };
+        const QJsonObject noBody;
+        const QString chordsText = QStringLiteral("Cmaj7 | Am9 | Fm6 | G13sus4");
+        const auto chordsBody = [this, &chordsText](const QJsonObject& target) {
+            return QJsonObject { { "text", chordsText }, { "spoken", false }, { "time_signature", "4/4" }, { "key_fifths", 0 }, { "target", target },
+                                 { "work_id", m_workId }, { "save_idea", false }, { "with_symbols", true } };
+        };
+        const QVariantMap applyOpts { { "busy", true }, { "label", "Escrevendo" }, { "context", true }, { "apply", "proposal" } };
+        switch (m_autotestStep++) {
+        case 0:
+            log(QStringLiteral("V0 inicio:           ") + snapshot() + QStringLiteral(" pautasDoMuseScore=") + QString::number(staves()));
+            m_autotestMemo[QStringLiteral("inicio")] = autotestSnapshot();
+            m_autotestMemo[QStringLiteral("staves0")] = staves();
+            call(QStringLiteral("voiceStatus"), QStringLiteral("GET"), QStringLiteral("/v1/voice/status"), noBody, {});
+            break;
+        case 1:
+            if (waitTool(QStringLiteral("voiceStatus"))) {
+                return;
+            }
+            check(QStringLiteral("o ditado aparece desligado, com a explicacao"), isOk(QStringLiteral("voiceStatus")) && !data(QStringLiteral("voiceStatus")).value("ditado").toMap().value("disponivel").toBool()
+                  && !data(QStringLiteral("voiceStatus")).value("ditado").toMap().value("mensagem").toString().isEmpty(), message(QStringLiteral("voiceStatus")));
+            log(QStringLiteral("  ffmpeg=") + yesNo(data(QStringLiteral("voiceStatus")).value("ffmpeg").toBool()));
+            notation->interaction()->clearSelection();
+            call(QStringLiteral("chords"), QStringLiteral("POST"), QStringLiteral("/v1/voice/harmony/text"), chordsBody({ { "instrument", "piano" }, { "start_measure", 1 } }), applyOpts);
+            break;
+        case 2: {
+            if (waitTool(QStringLiteral("chords"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("chords"));
+            check(QStringLiteral("acordes do texto: piano NOVO com duas pautas (add_part + troca com 2 <part>)"),
+                  isOk(QStringLiteral("chords")) && opKinds(r) == QLatin1String("add_part,replace_region") && partsInOp(r) == 2, opKinds(r) + QStringLiteral(" partes=") + QString::number(partsInOp(r)) + QStringLiteral(" ") + message(QStringLiteral("chords")).left(160));
+            check(QStringLiteral("o piano novo entrou com 2 pautas e notas vermelhas"), m_hasProposal && staves() == m_autotestMemo.value("staves0").toInt() + 2 && !autotestSnapshot().contains(QStringLiteral("notasVermelhas=0")),
+                  snapshot() + QStringLiteral(" pautasDoMuseScore=") + QString::number(staves()));
+            rejectProposal();
+            check(QStringLiteral("Rejeitar tira o piano novo"), autotestSnapshot() == m_autotestMemo.value("inicio").toString() && staves() == m_autotestMemo.value("staves0").toInt(), snapshot());
+            selectPart(0, 0, 3);   // o piano que já existe (duas pautas)
+            const QVariantMap t = targetPart();
+            check(QStringLiteral("o destino da pauta selecionada diz que o piano tem 2 pautas"), t.value("token").toString() == QLatin1String("p0") && t.value("staves").toInt() == 2,
+                  t.value("token").toString() + QStringLiteral(" pautas=") + t.value("staves").toString() + QStringLiteral(" instrumento=") + t.value("instrument").toString());
+            m_autotestMemo[QStringLiteral("alvoPiano")] = t;
+            call(QStringLiteral("chords"), QStringLiteral("POST"), QStringLiteral("/v1/voice/harmony/text"),
+                 chordsBody({ { "part", t.value("token").toString() }, { "instrument", t.value("instrument").toString() }, { "part_staves", t.value("staves").toInt() },
+                              { "start_measure", t.value("startMeasure").toInt() }, { "start_index", t.value("startIndex").toInt() } }), applyOpts);
+        } break;
+        case 3: {
+            if (waitTool(QStringLiteral("chords"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("chords"));
+            check(QStringLiteral("acordes no piano que existe: so troca os compassos, com 2 <part>"), isOk(QStringLiteral("chords")) && opKinds(r) == QLatin1String("replace_region") && partsInOp(r) == 2,
+                  opKinds(r) + QStringLiteral(" partes=") + QString::number(partsInOp(r)) + QStringLiteral(" ") + message(QStringLiteral("chords")).left(160));
+            check(QStringLiteral("o piano continua com 2 pautas e ganhou notas vermelhas"), m_hasProposal && staves() == m_autotestMemo.value("staves0").toInt() && !autotestSnapshot().contains(QStringLiteral("notasVermelhas=0")), snapshot());
+            rejectProposal();
+            check(QStringLiteral("Rejeitar volta ao que era"), autotestSnapshot() == m_autotestMemo.value("inicio").toString(), snapshot());
+            selectPart(1, 0, 3);   // o violino (uma pauta)
+            const QVariantMap t = targetPart();
+            check(QStringLiteral("o destino do violino diz 1 pauta"), t.value("token").toString() == QLatin1String("p1") && t.value("staves").toInt() == 1, t.value("token").toString() + QStringLiteral(" ") + t.value("staves").toString());
+            call(QStringLiteral("chords"), QStringLiteral("POST"), QStringLiteral("/v1/voice/harmony/text"),
+                 chordsBody({ { "part", t.value("token").toString() }, { "instrument", t.value("instrument").toString() }, { "part_staves", t.value("staves").toInt() },
+                              { "start_measure", t.value("startMeasure").toInt() }, { "start_index", t.value("startIndex").toInt() } }), applyOpts);
+        } break;
+        case 4: {
+            if (waitTool(QStringLiteral("chords"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("chords"));
+            check(QStringLiteral("acordes numa pauta de uma so: uma troca com 1 <part>"), isOk(QStringLiteral("chords")) && opKinds(r) == QLatin1String("replace_region") && partsInOp(r) == 1,
+                  opKinds(r) + QStringLiteral(" partes=") + QString::number(partsInOp(r)) + QStringLiteral(" ") + message(QStringLiteral("chords")).left(160));
+            check(QStringLiteral("o violino ganhou notas vermelhas sem invadir o piano"), m_hasProposal && staves() == m_autotestMemo.value("staves0").toInt(), snapshot());
+            rejectProposal();
+            check(QStringLiteral("Rejeitar volta ao que era"), autotestSnapshot() == m_autotestMemo.value("inicio").toString(), snapshot());
+            notation->interaction()->clearSelection();
+            call(QStringLiteral("melody"), QStringLiteral("POST"), QStringLiteral("/v1/voice/melody"),
+                 { { "audio", QJsonObject { { "path", file(QStringLiteral("melodia.wav")) } } }, { "time_signature", "4/4" }, { "octave_shift", 0 },
+                   { "target", QJsonObject { { "instrument", "violin" }, { "start_measure", 1 } } }, { "work_id", m_workId }, { "save_idea", false } }, applyOpts);
+        } break;
+        case 5: {
+            if (waitTool(QStringLiteral("melody"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("melody"));
+            check(QStringLiteral("melodia do audio: notas escritas numa pauta nova de violino"), isOk(QStringLiteral("melody")) && opKinds(r) == QLatin1String("add_part,replace_region") && m_hasProposal
+                  && r.value("melody").toMap().value("notes").toInt() >= 6, opKinds(r) + QStringLiteral(" notas=") + r.value("melody").toMap().value("notes").toString() + QStringLiteral(" ") + message(QStringLiteral("melody")).left(160));
+            log(QStringLiteral("  resumo: ") + r.value("melody").toMap().value("summary").toString());
+            rejectProposal();
+            call(QStringLiteral("command"), QStringLiteral("POST"), QStringLiteral("/v1/voice/command"),
+                 { { "audio", QJsonObject { { "path", file(QStringLiteral("melodia.wav")) } } }, { "command", "violinos tocam isto" }, { "start_measure", 1 } },
+                 { { "busy", true }, { "label", "Entendendo o pedido" }, { "context", true }, { "formation", true }, { "apply", "proposal" } });
+        } break;
+        case 6: {
+            if (waitTool(QStringLiteral("command"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("command"));
+            check(QStringLiteral("audio com pedido: a IA entendeu 'inserir' e a melodia entrou"), isOk(QStringLiteral("command")) && r.value("action").toString() == QLatin1String("inserir") && m_hasProposal,
+                  r.value("action").toString() + QStringLiteral(" ") + message(QStringLiteral("command")).left(160));
+            rejectProposal();
+            call(QStringLiteral("chords"), QStringLiteral("POST"), QStringLiteral("/v1/voice/harmony/photo"),
+                 { { "photo", QJsonObject { { "path", file(QStringLiteral("cifra.png")) } } }, { "time_signature", "4/4" }, { "key_fifths", 0 }, { "hint", "" },
+                   { "target", QJsonObject { { "instrument", "piano" }, { "start_measure", 1 } } }, { "work_id", m_workId }, { "save_idea", false }, { "with_symbols", true } }, applyOpts);
+        } break;
+        case 7: {
+            if (waitTool(QStringLiteral("chords"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("chords"));
+            check(QStringLiteral("acordes da foto: 4 acordes num piano novo"), isOk(QStringLiteral("chords")) && r.value("chords").toList().size() == 4 && m_hasProposal && staves() == m_autotestMemo.value("staves0").toInt() + 2,
+                  QString::number(r.value("chords").toList().size()) + QStringLiteral(" ") + message(QStringLiteral("chords")).left(160));
+            rejectProposal();
+            call(QStringLiteral("chords"), QStringLiteral("POST"), QStringLiteral("/v1/voice/harmony/audio"),
+                 { { "audio", QJsonObject { { "path", file(QStringLiteral("acordes.wav")) } } }, { "time_signature", "4/4" }, { "resolution", "auto" }, { "bpm", 120 },
+                   { "target", QJsonObject { { "instrument", "piano" }, { "start_measure", 1 } } }, { "work_id", m_workId }, { "save_idea", false }, { "with_symbols", true } }, applyOpts);
+        } break;
+        case 8: {
+            if (waitTool(QStringLiteral("chords"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("chords"));
+            check(QStringLiteral("acordes do audio: acha acordes e escreve no piano"), isOk(QStringLiteral("chords")) && r.value("chords").toList().size() >= 3 && m_hasProposal,
+                  QString::number(r.value("chords").toList().size()) + QStringLiteral(" ") + message(QStringLiteral("chords")).left(160));
+            rejectProposal();
+            check(QStringLiteral("tudo voltou ao que era"), autotestSnapshot() == m_autotestMemo.value("inicio").toString(), snapshot());
+            call(QStringLiteral("map"), QStringLiteral("POST"), QStringLiteral("/v1/map"), { { "work_id", m_workId }, { "profile", "" }, { "explain", true } },
+                 { { "busy", true }, { "label", "Montando o mapa" }, { "musicxml", true } });
+        } break;
+        case 9: {
+            if (waitTool(QStringLiteral("map"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("map"));
+            check(QStringLiteral("mapa da peca: secoes, curva de intensidade e resumo"), isOk(QStringLiteral("map")) && !r.value("sections").toList().isEmpty() && !r.value("curve").toList().isEmpty() && !r.value("summary").toString().isEmpty(),
+                  message(QStringLiteral("map")));
+            log(QStringLiteral("  ") + r.value("summary").toString().left(200).replace(QLatin1Char('\n'), QLatin1Char(' ')));
+            QJsonArray sections;
+            for (const QVariant& s : r.value("sections").toList()) {
+                const QVariantMap m = s.toMap();
+                sections.append(QJsonObject { { "name", "Tema (meu nome)" }, { "start_measure", m.value("start_measure").toInt() }, { "end_measure", m.value("end_measure").toInt() } });
+                break;
+            }
+            m_autotestMemo[QStringLiteral("lastMeasure")] = r.value("measures");
+            call(QStringLiteral("mapSave"), QStringLiteral("PUT"), QStringLiteral("/v1/map"), { { "work_id", m_workId }, { "sections", sections } }, {});
+        } break;
+        case 10:
+            if (waitTool(QStringLiteral("mapSave"))) {
+                return;
+            }
+            check(QStringLiteral("guardar o nome de uma secao"), isOk(QStringLiteral("mapSave")), message(QStringLiteral("mapSave")));
+            call(QStringLiteral("mapGet"), QStringLiteral("GET"), QStringLiteral("/v1/map?work=") + encoded(m_workId), noBody, {});
+            break;
+        case 11:
+            if (waitTool(QStringLiteral("mapGet"))) {
+                return;
+            }
+            check(QStringLiteral("o nome guardado volta na proxima vez"), isOk(QStringLiteral("mapGet")) && data(QStringLiteral("mapGet")).value("sections").toList().size() == 1
+                  && data(QStringLiteral("mapGet")).value("sections").toList().first().toMap().value("name").toString() == QLatin1String("Tema (meu nome)"), message(QStringLiteral("mapGet")));
+            call(QStringLiteral("dictation"), QStringLiteral("POST"), QStringLiteral("/v1/voice/dictation"), { { "audio", QJsonObject { { "path", file(QStringLiteral("melodia.wav")) } } } }, {});
+            break;
+        case 12:
+            if (waitTool(QStringLiteral("dictation"))) {
+                return;
+            }
+            check(QStringLiteral("ditar ainda nao existe: mensagem clara em portugues"), !isOk(QStringLiteral("dictation")) && !message(QStringLiteral("dictation")).isEmpty(), message(QStringLiteral("dictation")).left(200));
+            finish();
+            break;
+        default: m_autotestTimer.stop(); break;
+        }
+        return;
+    }
+
+    // ---------------------------------------------------------------------------------------- reaper
+    // O que o compositor faz na aba Reaper: o tipo da obra (orquestra ou big band, no caderno), exportar o projeto, a cena de
+    // cinema (pontos, andamento, exportar com marcadores e vídeo) e o swing e o mapa da bateria da big band.
+    // Use com o cérebro de teste e ATELIER_AUTOTEST_REAPER (pasta de saída, com um video.mp4 e um mapa.json).
+    if (mode == QLatin1String("reaper")) {
+        const auto data = [&result](const QString& key) { return result(key).value("data").toMap(); };
+        const auto isOk = [&result](const QString& key) { return result(key).value("ok").toBool(); };
+        const auto message = [&result](const QString& key) { return result(key).value("message").toString(); };
+        const QString folder = qEnvironmentVariable("ATELIER_AUTOTEST_REAPER");
+        const auto readFile = [](const QString& path) {
+            QFile f(path);
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+        };
+        const QJsonObject noBody;
+        switch (m_autotestStep++) {
+        case 0:
+            log(QStringLiteral("R0 inicio: perfil=[") + m_profile + QStringLiteral("] obra=") + m_workId);
+            setProfile(QStringLiteral("bigband"));
+            break;
+        case 1:
+            if (waitTool(QStringLiteral("perfil"))) {
+                return;
+            }
+            check(QStringLiteral("o tipo da obra vira Big band (guardado no caderno)"), isOk(QStringLiteral("perfil")) && m_profile == QLatin1String("bigband"), message(QStringLiteral("perfil")) + m_profile);
+            m_autotestMemo.remove(QStringLiteral("res:perfil"));
+            setProfile(QStringLiteral("orquestra"));
+            break;
+        case 2:
+            if (waitTool(QStringLiteral("perfil"))) {
+                return;
+            }
+            check(QStringLiteral("e volta para Orquestra"), isOk(QStringLiteral("perfil")) && m_profile == QLatin1String("orquestra"), m_profile);
+            call(QStringLiteral("reaperExport"), QStringLiteral("POST"), QStringLiteral("/v1/reaper"), { { "destino", folder + QStringLiteral("/orquestra") }, { "nome", "Teste orquestra" } },
+                 { { "busy", true }, { "label", "Montando o projeto" }, { "musicxml", true } });
+            break;
+        case 3: {
+            if (waitTool(QStringLiteral("reaperExport"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("reaperExport"));
+            check(QStringLiteral("exportar para o Reaper: projeto gravado com 2 faixas"), isOk(QStringLiteral("reaperExport")) && QFileInfo::exists(r.value("caminho").toString()) && r.value("faixas").toInt() >= 2,
+                  message(QStringLiteral("reaperExport")) + r.value("caminho").toString());
+            log(QStringLiteral("  projeto: ") + r.value("caminho").toString());
+            openFolder(r.value("caminho").toString());
+            call(QStringLiteral("reaperExport"), QStringLiteral("POST"), QStringLiteral("/v1/bigband/reaper"),
+                 { { "destino", folder + QStringLiteral("/bigband") }, { "nome", "Teste big band" }, { "swing", 2 }, { "mapa_bateria", folder + QStringLiteral("/mapa.json") } },
+                 { { "busy", true }, { "label", "Montando o projeto de big band" }, { "musicxml", true } });
+        } break;
+        case 4: {
+            if (waitTool(QStringLiteral("reaperExport"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("reaperExport"));
+            check(QStringLiteral("exportar como big band, com swing e mapa da bateria"), isOk(QStringLiteral("reaperExport")) && QFileInfo::exists(r.value("caminho").toString()), message(QStringLiteral("reaperExport")));
+            call(QStringLiteral("reaperExport"), QStringLiteral("POST"), QStringLiteral("/v1/bigband/reaper"),
+                 { { "destino", folder + QStringLiteral("/bigband2") }, { "mapa_bateria", folder + QStringLiteral("/nao-existe.json") } },
+                 { { "busy", true }, { "musicxml", true } });
+        } break;
+        case 5:
+            if (waitTool(QStringLiteral("reaperExport"))) {
+                return;
+            }
+            // A obra de teste não tem bateria: o mapa só é lido quando há bateria (o erro de mapa que não existe é coberto nos testes do cérebro).
+            check(QStringLiteral("mapa de bateria numa obra sem bateria nao atrapalha"), isOk(QStringLiteral("reaperExport")), message(QStringLiteral("reaperExport")).left(160));
+            call(QStringLiteral("sceneSave"), QStringLiteral("PUT"), QStringLiteral("/v1/cinema/pontos"),
+                 { { "work", m_workId }, { "fps", 24 }, { "drop_frame", false }, { "inicio", "00:00:02:00" }, { "video", folder + QStringLiteral("/video.mp4") },
+                   { "pontos", QJsonArray { QJsonObject { { "tempo", "00:00:05:00" }, { "rotulo", "Corte para a rua" }, { "prioridade", "alta" } },
+                                            QJsonObject { { "tempo", "00:00:12:00" }, { "rotulo", "Ela chora" }, { "prioridade", "media" } },
+                                            QJsonObject { { "tempo", "00:00:20:00" }, { "rotulo", "Entra a luz" }, { "prioridade", "baixa" }, { "fim", "00:00:24:00" } } } } }, {});
+            break;
+        case 6:
+            if (waitTool(QStringLiteral("sceneSave"))) {
+                return;
+            }
+            check(QStringLiteral("guardar a cena com 3 pontos"), isOk(QStringLiteral("sceneSave")) && data(QStringLiteral("sceneSave")).value("pontos").toList().size() == 3, message(QStringLiteral("sceneSave")));
+            m_autotestMemo[QStringLiteral("pontos")] = data(QStringLiteral("sceneSave")).value("pontos");
+            call(QStringLiteral("scene"), QStringLiteral("GET"), QStringLiteral("/v1/cinema/pontos?work=") + encoded(m_workId), noBody, {});
+            break;
+        case 7:
+            if (waitTool(QStringLiteral("scene"))) {
+                return;
+            }
+            check(QStringLiteral("a cena volta do cerebro com o video e o inicio"), isOk(QStringLiteral("scene")) && data(QStringLiteral("scene")).value("pontos").toList().size() == 3
+                  && data(QStringLiteral("scene")).value("video").toString().endsWith(QStringLiteral("video.mp4")) && data(QStringLiteral("scene")).value("inicio").toString() == QLatin1String("00:00:02:00"),
+                  message(QStringLiteral("scene")));
+            call(QStringLiteral("tempoMap"), QStringLiteral("POST"), QStringLiteral("/v1/cinema/andamento"),
+                 { { "work", m_workId }, { "limites", QJsonObject { { "bpm_min", 60 }, { "bpm_max", 180 }, { "compasso", "4/4" } } } }, { { "busy", true }, { "label", "Procurando o andamento" } });
+            break;
+        case 8: {
+            if (waitTool(QStringLiteral("tempoMap"))) {
+                return;
+            }
+            const QVariantList suggestions = data(QStringLiteral("tempoMap")).value("sugestoes").toList();
+            check(QStringLiteral("sugerir o andamento: opcoes com explicacao"), isOk(QStringLiteral("tempoMap")) && !suggestions.isEmpty() && !suggestions.first().toMap().value("acertos").toList().isEmpty(), message(QStringLiteral("tempoMap")));
+            if (suggestions.isEmpty()) {
+                finish();
+                return;
+            }
+            log(QStringLiteral("  ") + suggestions.first().toMap().value("titulo").toString() + QStringLiteral(": ") + suggestions.first().toMap().value("resumo").toString().left(140));
+            // "Usar esta sugestão": os pontos ganham o compasso e o tempo em que caem
+            QJsonArray points;
+            const QVariantList hits = suggestions.first().toMap().value("acertos").toList();
+            for (const QVariant& pv : m_autotestMemo.value("pontos").toList()) {
+                QVariantMap p = pv.toMap();
+                for (const QVariant& hv : hits) {
+                    if (hv.toMap().value("id") == p.value("id")) {
+                        p["compasso"] = hv.toMap().value("compasso");
+                        p["tempo_no_compasso"] = hv.toMap().value("tempo");
+                    }
+                }
+                points.append(QJsonObject { { "id", p.value("id").toString() }, { "tempo", p.value("tempo").toString() }, { "rotulo", p.value("rotulo").toString() },
+                                            { "prioridade", p.value("prioridade").toString() }, { "compasso", QJsonValue::fromVariant(p.value("compasso")) },
+                                            { "tempo_no_compasso", QJsonValue::fromVariant(p.value("tempo_no_compasso")) } });
+            }
+            call(QStringLiteral("sceneSave"), QStringLiteral("PUT"), QStringLiteral("/v1/cinema/pontos"), { { "work", m_workId }, { "pontos", points } }, {});
+        } break;
+        case 9:
+            if (waitTool(QStringLiteral("sceneSave"))) {
+                return;
+            }
+            check(QStringLiteral("os pontos guardaram o compasso onde caem"), isOk(QStringLiteral("sceneSave")) && data(QStringLiteral("sceneSave")).value("pontos").toList().first().toMap().value("compasso").toInt() > 0, message(QStringLiteral("sceneSave")));
+            call(QStringLiteral("reaperExport"), QStringLiteral("POST"), QStringLiteral("/v1/cinema/reaper"),
+                 { { "work", m_workId }, { "ancorar", true }, { "destino", folder + QStringLiteral("/cinema") }, { "nome", "Teste cinema" } },
+                 { { "busy", true }, { "label", "Montando o projeto com os marcadores" }, { "musicxml", true } });
+            break;
+        case 10: {
+            if (waitTool(QStringLiteral("reaperExport"))) {
+                return;
+            }
+            const QVariantMap r = data(QStringLiteral("reaperExport"));
+            const QString rpp = readFile(r.value("caminho").toString());
+            check(QStringLiteral("exportar com marcadores e video"), isOk(QStringLiteral("reaperExport")) && rpp.contains(QStringLiteral("MARKER")) && rpp.contains(QStringLiteral("video.mp4")) && rpp.contains(QStringLiteral("Corte para a rua")),
+                  message(QStringLiteral("reaperExport")) + QStringLiteral(" marcador=") + yesNo(rpp.contains(QStringLiteral("MARKER"))) + QStringLiteral(" video=") + yesNo(rpp.contains(QStringLiteral("video.mp4"))));
+            // apagar um ponto
+            QJsonArray rest;
+            const QVariantList all = data(QStringLiteral("sceneSave")).value("pontos").toList();
+            (void)all;
+            call(QStringLiteral("scene"), QStringLiteral("GET"), QStringLiteral("/v1/cinema/pontos?work=") + encoded(m_workId), noBody, {});
+        } break;
+        case 11: {
+            if (waitTool(QStringLiteral("scene"))) {
+                return;
+            }
+            QJsonArray rest;
+            const QVariantList points = data(QStringLiteral("scene")).value("pontos").toList();
+            for (int i = 1; i < points.size(); ++i) {   // tira o primeiro
+                const QVariantMap p = points.at(i).toMap();
+                rest.append(QJsonObject { { "id", p.value("id").toString() }, { "tempo", p.value("tempo").toString() }, { "rotulo", p.value("rotulo").toString() }, { "prioridade", p.value("prioridade").toString() } });
+            }
+            call(QStringLiteral("sceneSave"), QStringLiteral("PUT"), QStringLiteral("/v1/cinema/pontos"), { { "work", m_workId }, { "pontos", rest } }, {});
+        } break;
+        case 12:
+            if (waitTool(QStringLiteral("sceneSave"))) {
+                return;
+            }
+            check(QStringLiteral("apagar um ponto da cena"), isOk(QStringLiteral("sceneSave")) && data(QStringLiteral("sceneSave")).value("pontos").toList().size() == 2, message(QStringLiteral("sceneSave")));
+            call(QStringLiteral("sceneSave"), QStringLiteral("PUT"), QStringLiteral("/v1/cinema/pontos"), { { "work", m_workId }, { "pontos", QJsonArray { QJsonObject { { "tempo", "99:99:99:99" }, { "rotulo", "x" } } } } }, {});
+            break;
+        case 13:
+            if (waitTool(QStringLiteral("sceneSave"))) {
+                return;
+            }
+            check(QStringLiteral("tempo invalido: mensagem em portugues"), !isOk(QStringLiteral("sceneSave")) && !message(QStringLiteral("sceneSave")).isEmpty(), message(QStringLiteral("sceneSave")).left(160));
             finish();
             break;
         default: m_autotestTimer.stop(); break;

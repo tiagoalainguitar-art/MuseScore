@@ -199,6 +199,29 @@ void AtelierBridge::sendCommandToChat(const QString& text, const QString& mode)
     emit ideaSentToChat();
 }
 
+QString AtelierBridge::autotestEnv(const QString& name) const
+{
+    return qEnvironmentVariableIsSet("ATELIER_AUTOTEST") ? qEnvironmentVariable(name.toUtf8().constData()) : QString();
+}
+
+void AtelierBridge::autotestNote(const QString& line)
+{
+    if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST")) {
+        autotestLog(line);
+    }
+}
+
+void AtelierBridge::showTab(int index)
+{
+    emit tabRequested(index);
+}
+
+void AtelierBridge::showTransition()
+{
+    emit transitionRequested();
+    emit tabRequested(5);
+}
+
 void AtelierBridge::selectMeasuresByNumber(int firstNumber, int lastNumber)
 {
     INotationPtr notation = globalContext()->currentNotation();
@@ -599,11 +622,21 @@ QString AtelierBridge::chooseFile(const QString& title, const QStringList& filte
     return interactive()->selectOpeningFileSync(title.toStdString(), muse::io::path_t(), filter).toQString();
 }
 
+QString AtelierBridge::chooseFolder(const QString& title)
+{
+    return interactive()->selectDirectory(title.toStdString(), muse::io::path_t()).toQString();
+}
+
 void AtelierBridge::openFolder(const QString& path)
 {
-    if (!path.isEmpty()) {
-        interactive()->revealInFileBrowser(muse::io::path_t(path));
+    if (path.isEmpty()) {
+        return;
     }
+    if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST")) {
+        autotestLog(QStringLiteral("  [abriria a pasta] ") + path);   // o teste automático não abre janelas do Explorer
+        return;
+    }
+    interactive()->revealInFileBrowser(muse::io::path_t(path));
 }
 
 void AtelierBridge::chooseLibraryFolder()
@@ -666,7 +699,9 @@ void AtelierBridge::setLibraryJob(const QVariantMap& job)
 void AtelierBridge::startJob(const QString& path, const QVariantMap& body)
 {
     if (m_jobWatching || m_toolBusy) {
-        finishTool(QStringLiteral("job"), false, QVariant(), tr("Já há uma ação em andamento. Espere terminar ou toque em Cancelar."));
+        if (!path.isEmpty()) {   // só olhar o que já está rodando (path vazio) não é um pedido novo: não reclama
+            finishTool(QStringLiteral("job"), false, QVariant(), tr("Já há uma ação em andamento. Espere terminar ou toque em Cancelar."));
+        }
         return;
     }
     const auto watch = [this]() {

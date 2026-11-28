@@ -141,6 +141,27 @@ Item {
         root.bridge.callTool("versions", "GET", "/v1/versions?work=" + encodeURIComponent(root.bridge.workId), {}, {})
     }
 
+    function runTransition() {
+        root.options = []
+        root.analysisText = ""
+        root.call("transition", "POST", "/v1/transition", {
+                      "bridge_measures": root.bridgeMeasures, "mode": root.transitionMode, "variantes": root.transVariants,
+                      "techniques": root.technique !== "" ? [root.technique] : [], "command": root.transitionCommand
+                  }, { "busy": true, "label": qsTrc("atelier", "Escrevendo a ponte"), "selection": "transition", "context": true })
+    }
+
+    function runAnalyze() {
+        root.harmonyResult = ""
+        root.call("analyze", "POST", "/v1/harmony/analyze", { "tonalidade": "", "explain": true },
+                  { "busy": true, "label": qsTrc("atelier", "Analisando a harmonia"), "selection": "all", "context": true })
+    }
+
+    function runReview() {
+        root.review = null
+        root.call("review", "POST", "/v1/review", { "foco": root.reviewFocus, "checagens": true },
+                  { "busy": true, "label": qsTrc("atelier", "Revisando"), "selection": "all", "context": true })
+    }
+
     function chooseOption(index) {
         if (root.optionsApplied && root.bridge.hasProposal) {
             root.bridge.rejectProposal()   // trocar de opção: a anterior sai e a nova entra
@@ -204,6 +225,10 @@ Item {
 
     Connections {
         target: root.bridge
+
+        function onTransitionRequested() {
+            root.section = 0   // o mapa da peça pediu para ligar duas seções
+        }
 
         function onHasProposalChanged() {
             if (!root.bridge.hasProposal) {
@@ -470,14 +495,7 @@ Item {
                     enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
                     view: root
                     nav: 10
-                    onClicked: {
-                        root.options = []
-                        root.analysisText = ""
-                        root.call("transition", "POST", "/v1/transition", {
-                                      "bridge_measures": root.bridgeMeasures, "mode": root.transitionMode, "variantes": root.transVariants,
-                                      "techniques": root.technique !== "" ? [root.technique] : [], "command": root.transitionCommand
-                                  }, { "busy": true, "label": qsTrc("atelier", "Escrevendo a ponte"), "selection": "transition", "context": true })
-                    }
+                    onClicked: root.runTransition()
                 }
 
                 Lbl {
@@ -511,11 +529,7 @@ Item {
                     enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
                     view: root
                     nav: 20
-                    onClicked: {
-                        root.harmonyResult = ""
-                        root.call("analyze", "POST", "/v1/harmony/analyze", { "tonalidade": "", "explain": true },
-                                  { "busy": true, "label": qsTrc("atelier", "Analisando a harmonia"), "selection": "all", "context": true })
-                    }
+                    onClicked: root.runAnalyze()
                 }
 
                 Btn {
@@ -1048,11 +1062,7 @@ Item {
                     enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
                     view: root
                     nav: 111
-                    onClicked: {
-                        root.review = null
-                        root.call("review", "POST", "/v1/review", { "foco": root.reviewFocus, "checagens": true },
-                                  { "busy": true, "label": qsTrc("atelier", "Revisando"), "selection": "all", "context": true })
-                    }
+                    onClicked: root.runReview()
                 }
 
                 Lbl {

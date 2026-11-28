@@ -26,6 +26,54 @@ Item {
         anchors.fill: parent
         spacing: 8
 
+        // O tipo da obra: o cérebro escreve e confere de um jeito para orquestra e de outro para big band
+        StyledTextLabel {
+            Layout.fillWidth: true
+
+            text: qsTrc("atelier", "Tipo da obra")
+            font: ui.theme.bodyBoldFont
+            horizontalAlignment: Text.AlignLeft
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            FlatButton {
+                Layout.fillWidth: true
+
+                text: qsTrc("atelier", "Orquestra")
+                accentButton: root.bridge && root.bridge.profile !== "bigband"
+                enabled: root.bridge && root.bridge.workId !== ""
+                minWidth: 0
+
+                navigation.panel: root.navigationPanel
+                navigation.row: root.navigationRowStart + 500
+                navigation.column: 0
+
+                onClicked: root.bridge.setProfile("orquestra")
+            }
+
+            FlatButton {
+                Layout.fillWidth: true
+
+                text: qsTrc("atelier", "Big band")
+                accentButton: root.bridge && root.bridge.profile === "bigband"
+                enabled: root.bridge && root.bridge.workId !== ""
+                minWidth: 0
+
+                navigation.panel: root.navigationPanel
+                navigation.row: root.navigationRowStart + 500
+                navigation.column: 1
+
+                onClicked: root.bridge.setProfile("bigband")
+            }
+        }
+
+        SeparatorLine {
+            Layout.fillWidth: true
+        }
+
         StyledTextLabel {
             Layout.fillWidth: true
 
