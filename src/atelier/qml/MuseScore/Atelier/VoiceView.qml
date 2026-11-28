@@ -302,10 +302,11 @@ Item {
                     }
 
                     Btn {
-                        text: qsTrc("atelier", "Gravar (em breve)")
-                        enabled: false
+                        text: qsTrc("atelier", "Gravar")
+                        toolTipTitle: qsTrc("atelier", "Abre a aba Gravar: cante ou toque pelo microfone do computador")
                         view: root
                         nav: 2
+                        onClicked: root.bridge.showTab(9)
                     }
                 }
 

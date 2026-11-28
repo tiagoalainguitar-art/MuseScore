@@ -22,6 +22,7 @@ Item {
     property int navigationRowStart: 100
 
     property int section: 0
+    property int wantedSection: -1      // a parte lembrada que ainda não existe (Big band antes de o tipo da obra chegar)
     // "Big band" (5) só aparece nas obras do tipo Big band (Caderno ou Formação).
     readonly property bool bigband: !!root.bridge && root.bridge.profile === "bigband"
     readonly property var sectionNames: {
@@ -175,7 +176,22 @@ Item {
         }
     }
 
+    // Parte que não existe (lembrada de outra obra, ou o tipo da obra ainda não chegou): mostra a primeira, com a SubNav
+    // marcada nela, e volta à lembrada se ela aparecer.
+    onSectionNamesChanged: {
+        if (root.wantedSection >= 0 && root.wantedSection < root.sectionNames.length) {
+            const wanted = root.wantedSection
+            root.wantedSection = -1
+            root.section = wanted
+        }
+    }
+
     onSectionChanged: {
+        if (root.section < 0 || root.section >= root.sectionNames.length) {
+            root.wantedSection = root.section
+            root.section = 0
+            return
+        }
         root.notice = ""
         if (root.section === 2) {
             root.loadRecipes()
@@ -189,6 +205,7 @@ Item {
 
         function onProfileChanged() {
             if (!root.bigband && root.section === 5) {
+                root.wantedSection = -1
                 root.section = 0   // a obra não é (ou deixou de ser) de big band
             }
         }

@@ -1,0 +1,223 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * Atelier: assistente de composição orquestral dentro do MuseScore.
+ *
+ * Gravar e ouvir pelo cérebro (área Gravar e o microfone da Conversa). O MuseScore compilado aqui não tem o Qt Multimedia:
+ * quem abre o microfone e a saída de som é o cérebro (sounddevice). A ponte só pede, e acompanha o estado pelo relógio do C++
+ * (a regra "nenhum Timer de QML faz trabalho"): a cada 150 ms enquanto grava (o medidor de volume) e a cada 400 ms enquanto
+ * toca. Também aqui: o que a partitura diz no ponto de inserção (compasso, andamento e tom), que vai junto de cada pedido.
+ */
+#include "atelierbridge.h"
+#include "atelierutil.h"
+
+#include <cmath>
+
+#include <QJsonDocument>
+
+#include "engraving/dom/keysig.h"
+
+using namespace mu::atelier;
+using namespace mu::atelier::util;
+using namespace mu::notation;
+
+namespace {
+const char* const RECORDER_STATE_PATH = "/v1/voz2/gravacao/estado";
+const char* const PLAYER_STATE_PATH = "/v1/voz2/reproducao/estado";
+constexpr int RECORDER_POLL_MS = 150;
+constexpr int PLAYER_POLL_MS = 400;
+}
+
+// ------------------------------------------------------------------ gravar
+
+void AtelierBridge::setRecorder(const QVariantMap& state)
+{
+    if (state == m_recorder) {
+        return;
+    }
+    m_recorder = state;
+    emit recorderChanged();
+}
+
+void AtelierBridge::startRecording(const QString& kind, const QVariantMap& body)
+{
+    const bool dictation = kind == QLatin1String("ditado");
+    const QString path = dictation ? QStringLiteral("/v1/dictation/gravar/iniciar") : QStringLiteral("/v1/voz2/gravacao/iniciar");
+    callApi("POST", path, QJsonDocument(QJsonObject::fromVariantMap(body)), [this, kind](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            refreshRecorder();
+            finishTool(QStringLiteral("recordStart"), false, QVariant(kind), apiError(status, json));
+            return;
+        }
+        QVariantMap state = json.object().toVariantMap();
+        state.remove(QStringLiteral("recuperadas"));
+        if (!state.contains(QStringLiteral("finalidade"))) {
+            state["finalidade"] = kind;
+        }
+        setRecorder(state);
+        m_recorderFailures = 0;
+        m_recorderTimer.start(RECORDER_POLL_MS);
+        // As gravações que ficaram pela metade (o cérebro caiu) voltam como tomadas "(recuperada)": a lista se atualiza.
+        const QVariantMap result { { "kind", kind }, { "recuperadas", json.object().value(QStringLiteral("recuperadas")).toArray().size() } };
+        finishTool(QStringLiteral("recordStart"), true, QVariant(result), QString());
+    });
+}
+
+void AtelierBridge::pollRecorder()
+{
+    if (m_recorderPollPending) {   // uma consulta de cada vez
+        return;
+    }
+    m_recorderPollPending = true;
+    callApi("GET", QString::fromLatin1(RECORDER_STATE_PATH), QJsonDocument(), [this](int status, const QJsonDocument& json) {
+        m_recorderPollPending = false;
+        if (status != 200) {
+            if (++m_recorderFailures >= MAX_JOB_FAILURES) {   // o cérebro sumiu: para de perguntar e mostra parado
+                m_recorderTimer.stop();
+                m_recorderFailures = 0;
+                setRecorder({ { "estado", "parado" }, { "aviso", tr("O cérebro não responde: a gravação pode ter parado.") } });
+            }
+            return;
+        }
+        m_recorderFailures = 0;
+        const QVariantMap state = json.object().toVariantMap();
+        setRecorder(state);
+        if (state.value("estado").toString() == QLatin1String("parado")) {
+            m_recorderTimer.stop();
+        }
+    });
+}
+
+void AtelierBridge::refreshRecorder()
+{
+    pollRecorder();
+    if (!m_recorderTimer.isActive()) {
+        m_recorderTimer.start(RECORDER_POLL_MS);   // para sozinho quando o cérebro diz "parado"
+    }
+}
+
+void AtelierBridge::stopRecording()
+{
+    m_recorderTimer.stop();
+    callApi("POST", QStringLiteral("/v1/voz2/gravacao/parar"), jsonOf(QJsonObject()), [this](int status, const QJsonDocument& json) {
+        refreshRecorder();
+        if (status != 200) {
+            finishTool(QStringLiteral("recordStop"), false, QVariant(), apiError(status, json));
+            return;
+        }
+        finishTool(QStringLiteral("recordStop"), true, QVariant(json.object().toVariantMap()), QString());
+    });
+}
+
+void AtelierBridge::cancelRecording()
+{
+    m_recorderTimer.stop();
+    callApi("POST", QStringLiteral("/v1/voz2/gravacao/cancelar"), jsonOf(QJsonObject()), [this](int status, const QJsonDocument& json) {
+        if (status == 200) {
+            setRecorder(json.object().toVariantMap());
+        } else {
+            refreshRecorder();
+        }
+        finishTool(QStringLiteral("recordCancel"), status == 200, QVariant(), status == 200 ? QString() : apiError(status, json));
+    });
+}
+
+// ------------------------------------------------------------------ ouvir
+
+void AtelierBridge::setPlayer(const QVariantMap& state)
+{
+    if (state == m_player) {
+        return;
+    }
+    m_player = state;
+    emit playerChanged();
+}
+
+void AtelierBridge::playAudio(const QVariantMap& body)
+{
+    callApi("POST", QStringLiteral("/v1/voz2/reproducao/tocar"), QJsonDocument(QJsonObject::fromVariantMap(body)),
+            [this](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            setPlayer({ { "tocando", false } });
+            finishTool(QStringLiteral("play"), false, QVariant(), apiError(status, json));
+            return;
+        }
+        setPlayer(json.object().toVariantMap());
+        if (m_player.value("tocando").toBool()) {
+            m_playerTimer.start(PLAYER_POLL_MS);
+        }
+        finishTool(QStringLiteral("play"), true, QVariant(m_player), QString());
+    });
+}
+
+void AtelierBridge::pollPlayer()
+{
+    if (m_playerPollPending) {
+        return;
+    }
+    m_playerPollPending = true;
+    callApi("GET", QString::fromLatin1(PLAYER_STATE_PATH), QJsonDocument(), [this](int status, const QJsonDocument& json) {
+        m_playerPollPending = false;
+        const QVariantMap state = status == 200 ? json.object().toVariantMap() : QVariantMap { { "tocando", false } };
+        setPlayer(state);
+        if (!state.value("tocando").toBool()) {
+            m_playerTimer.stop();
+        }
+    });
+}
+
+void AtelierBridge::stopAudio()
+{
+    m_playerTimer.stop();
+    callApi("POST", QStringLiteral("/v1/voz2/reproducao/parar"), jsonOf(QJsonObject()), [this](int status, const QJsonDocument& json) {
+        setPlayer(status == 200 ? json.object().toVariantMap() : QVariantMap { { "tocando", false } });
+    });
+}
+
+// ------------------------------------------------------------------ o que a partitura diz no ponto de inserção
+
+QVariantMap AtelierBridge::scoreDefaults() const
+{
+    INotationPtr notation = globalContext()->currentNotation();
+    if (!notation) {
+        return {};
+    }
+    Score* score = notation->elements()->msScore();
+    if (!score || !score->firstMeasure()) {
+        return {};
+    }
+    // O ponto de inserção: o primeiro compasso selecionado (na primeira pauta selecionada), ou o compasso 1.
+    int index = 0;
+    staff_idx_t staffIdx = 0;
+    SelectionInfo info;
+    QString error;
+    if (readSelection(notation, false, info, error) && info.firstIdx >= 0) {
+        index = info.firstIdx;
+        const size_t part = info.tokens.isEmpty() ? 0 : info.tokens.first().toString().mid(1).toULongLong();
+        if (part < score->parts().size() && !score->parts()[part]->staves().empty()) {
+            staffIdx = score->parts()[part]->staves().front()->idx();
+        }
+    }
+    Measure* measure = score->firstMeasure();
+    for (int i = 0; i < index && measure->nextMeasure(); ++i) {
+        measure = measure->nextMeasure();
+    }
+    const Fraction tick = measure->tick();
+    const Fraction sig = measure->timesig();
+    QVariantMap result;
+    result["time_signature"] = QStringLiteral("%1/%2").arg(sig.numerator()).arg(sig.denominator());
+    const double bpm = score->tempo(tick).val * 60.0;   // semínimas por minuto, como o MuseScore guarda
+    if (bpm > 0 && std::isfinite(bpm)) {
+        result["bpm"] = std::round(bpm * 10.0) / 10.0;
+    }
+    if (Staff* staff = score->staff(staffIdx)) {
+        result["key_fifths"] = static_cast<int>(staff->concertKey(tick));   // som real (os instrumentos transpositores mostram outra)
+        const KeyMode mode = staff->keySigEvent(tick).mode();
+        if (mode == KeyMode::MINOR || mode == KeyMode::AEOLIAN) {
+            result["key_mode"] = QStringLiteral("menor");
+        } else if (mode == KeyMode::MAJOR || mode == KeyMode::IONIAN) {
+            result["key_mode"] = QStringLiteral("maior");
+        }
+    }
+    return result;
+}

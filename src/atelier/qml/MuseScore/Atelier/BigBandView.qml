@@ -27,6 +27,8 @@ ColumnLayout {
     property string command: ""
     property string chords: ""            // cifras escritas à mão (opcional; vazio: as da partitura)
     property string approach: ""          // "", "paralela" ou "diminuta"
+    property var plan: null               // o que "O que entendi" devolveu para este pedido: o Arranjar reusa (a IA não é paga duas vezes)
+    property string planCommand: ""       // o pedido a que o plano corresponde
 
     // Baixo
     property string bassStyle: "walking"
@@ -34,9 +36,8 @@ ColumnLayout {
     property bool bassHits: true
     property int bassSeed: 0
 
-    // Bateria
+    // Bateria (o tempo é sempre a levada escrita de verdade: decisão do Tiago, sem barras)
     property string drumStyle: "swing"
-    property string drumNotation: "groove"
     property int drumPhrase: 4
     property bool drumHits: true
 
@@ -56,7 +57,8 @@ ColumnLayout {
 
     // As funções dos botões (o teste da tela chama as mesmas).
     function understand() {
-        root.call("bbUnderstand", "POST", "/v1/bigband/arranjar/entender", { "comando": root.command }, {})
+        root.call("bbUnderstand", "POST", "/v1/bigband/arranjar/entender", { "comando": root.command },
+                  { "busy": true, "label": qsTrc("atelier", "Entendendo o pedido") })
     }
 
     function readChords() {
@@ -64,7 +66,11 @@ ColumnLayout {
     }
 
     function arrange() {
-        root.call("bbArrange", "POST", "/v1/bigband/arranjar", { "comando": root.command, "cifras": root.chords, "aproximacao": root.approach, "lider": "" },
+        const body = { "comando": root.command, "cifras": root.chords, "aproximacao": root.approach, "lider": "" }
+        if (root.plan !== null && root.planCommand === root.command) {
+            body.plano = root.plan
+        }
+        root.call("bbArrange", "POST", "/v1/bigband/arranjar", body,
                   { "busy": true, "label": qsTrc("atelier", "Arranjando para a big band"), "selection": "range", "context": true, "apply": "proposal" })
     }
 
@@ -77,7 +83,7 @@ ColumnLayout {
 
     function writeDrums() {
         root.call("bbDrums", "POST", "/v1/bigband/bateria",
-                  { "estilo": root.drumStyle, "notacao": root.drumNotation, "frase": root.drumPhrase, "seguir_hits": root.drumHits },
+                  { "estilo": root.drumStyle, "notacao": "groove", "frase": root.drumPhrase, "seguir_hits": root.drumHits },
                   { "busy": true, "label": qsTrc("atelier", "Escrevendo a bateria"), "selection": "range", "allParts": true, "context": true, "apply": "proposal" })
     }
 
@@ -118,6 +124,8 @@ ColumnLayout {
             } else if (key === "bbUnderstand") {
                 root.notice = ok ? "" : message
                 root.info = ok ? data.entendi : ""
+                root.plan = ok ? data : null
+                root.planCommand = ok ? root.command : ""
             } else if (key === "bbChords") {
                 root.notice = ok ? (data.avisos && data.avisos.length > 0 ? data.avisos.join("\n") : "") : message
                 if (ok) {
@@ -210,7 +218,7 @@ ColumnLayout {
 
         Layout.fillWidth: true
 
-        model: [{ "text": qsTrc("atelier", "Passagem: o padrão da obra"), "value": "" },
+        model: [{ "text": qsTrc("atelier", "Passagem: padrão"), "value": "" },
                 { "text": qsTrc("atelier", "Passagem: paralelas"), "value": "paralela" },
                 { "text": qsTrc("atelier", "Passagem: acorde diminuto"), "value": "diminuta" }]
         currentIndex: 0
@@ -246,7 +254,7 @@ ColumnLayout {
 
         Btn {
             text: qsTrc("atelier", "O que entendi")
-            enabled: !!root.bridge && root.bridge.connected && root.command.trim() !== ""
+            enabled: root.ready && root.command.trim() !== ""
             view: root
             nav: 7
             onClicked: root.understand()
@@ -374,41 +382,26 @@ ColumnLayout {
     }
 
     StyledDropdown {
-        id: drumNotationPicker
+        id: drumPhrasePicker
 
         Layout.fillWidth: true
 
-        model: root.listModel(root.styles ? root.styles.notacoes : [])
-        currentIndex: root.indexOf(root.styles ? root.styles.notacoes : [], root.drumNotation)
+        model: [{ "text": qsTrc("atelier", "Virada a cada 4 compassos"), "value": 4 }, { "text": qsTrc("atelier", "Virada a cada 8 compassos"), "value": 8 }]
+        currentIndex: root.drumPhrase === 8 ? 1 : 0
 
         navigation.panel: root.navigationPanel
-        navigation.row: root.navigationRowStart + 21
+        navigation.row: root.navigationRowStart + 22
 
         onActivated: function(index, value) {
-            drumNotationPicker.currentIndex = index
-            root.drumNotation = value
+            drumPhrasePicker.currentIndex = index
+            root.drumPhrase = value
         }
     }
 
-    Flow {
-        Layout.fillWidth: true
-        spacing: 6
-
-        Btn {
-            text: qsTrc("atelier", "Virada a cada 4")
-            accentButton: root.drumPhrase === 4
-            view: root
-            nav: 22
-            onClicked: root.drumPhrase = 4
-        }
-
-        Btn {
-            text: qsTrc("atelier", "a cada 8")
-            accentButton: root.drumPhrase === 8
-            view: root
-            nav: 23
-            onClicked: root.drumPhrase = 8
-        }
+    Lbl {
+        text: qsTrc("atelier", "A bateria sai com a levada escrita em todos os compassos, mais as viradas e as convenções.")
+        dim: true
+        maximumLineCount: 4
     }
 
     CheckBox {

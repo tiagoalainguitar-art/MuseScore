@@ -95,8 +95,19 @@ void AtelierBridge::pollDictation()
     callApi("GET", QString::fromLatin1(DICTATION_STATE_PATH), QJsonDocument(), [this](int status, const QJsonDocument& json) {
         m_dictationPollPending = false;
         if (status != 200) {
-            return;   // tenta de novo no próximo tique
+            // tenta de novo no próximo tique; depois de muitas falhas seguidas, para de esperar e avisa
+            if (++m_dictationFailures >= MAX_JOB_FAILURES) {
+                m_dictationFailures = 0;
+                m_dictationTimer.stop();
+                QVariantMap state = m_dictation;
+                state["baixando"] = false;
+                setDictation(state);
+                finishTool(QStringLiteral("dictationDownload"), false, QVariant(),
+                           tr("Parei de acompanhar o download do ditado: o cérebro não responde. Feche tudo, abra de novo pelo atalho e toque em Baixar o ditado (o que já veio fica guardado)."));
+            }
+            return;
         }
+        m_dictationFailures = 0;
         setDictation(json.object().toVariantMap());
         if (!m_dictation.value("baixando").toBool()) {
             m_dictationTimer.stop();
@@ -120,6 +131,7 @@ void AtelierBridge::downloadDictation()
             return;
         }
         if (!m_dictationTimer.isActive()) {
+            m_dictationFailures = 0;
             m_dictationTimer.start(1000);
         }
     });
@@ -153,9 +165,24 @@ void AtelierBridge::setDictationLanguage(const QString& language)
 
 // ------------------------------------------------------------------ big band
 
+QString AtelierBridge::bigbandFormationName() const
+{
+    const QString base = tr("Big band");
+    QStringList names;
+    for (const QVariant& v : m_savedFormations) {
+        names.append(v.toMap().value("name").toString());
+    }
+    QString name = base;
+    for (int n = 2; names.contains(name); ++n) {
+        name = QStringLiteral("%1 (%2)").arg(base).arg(n);
+    }
+    return name;
+}
+
 void AtelierBridge::useBigbandFormation()
 {
-    const QString name = tr("Big band");
+    // A tela já pediu confirmação ("a formação de agora será trocada"); uma formação guardada nunca é sobrescrita.
+    const QString name = bigbandFormationName();
     callApi("POST", QStringLiteral("/v1/bigband/formacao_padrao/salvar"), jsonOf({ { "nome", name } }),
             [this, name](int status, const QJsonDocument& json) {
         if (status != 200) {
@@ -177,8 +204,10 @@ void AtelierBridge::newBigbandScore(const QVariantMap& body)
         finishTool(QStringLiteral("bbNew"), false, QVariant(), tr("Já há uma ação em andamento. Espere terminar ou toque em Cancelar."));
         return;
     }
+    setToolBusy(true, tr("Criando a partitura de big band"));   // dois toques não criam duas partituras
     callApi("POST", QStringLiteral("/v1/bigband/partitura_nova"), QJsonDocument(QJsonObject::fromVariantMap(body)),
             [this](int status, const QJsonDocument& json) {
+        setToolBusy(false);
         if (status != 200) {
             finishTool(QStringLiteral("bbNew"), false, QVariant(), apiError(status, json));
             return;
@@ -216,6 +245,11 @@ void AtelierBridge::claimNewBigbandScore()
     if (normalizedPath(project->path().toQString()) != wanted) {
         return;
     }
-    qunsetenv(NEW_BIGBAND_ENV);   // uma vez só: abrir o mesmo arquivo de novo depois não muda o tipo que o compositor escolheu
+    // Uma vez só: abrir o mesmo arquivo de novo depois não muda o tipo que o compositor escolheu. A variável sai quando o
+    // cérebro gravou o tipo (setProfile); se falhar, a próxima vez que a obra for lida tenta de novo.
+    if (m_claimingBigband) {
+        return;
+    }
+    m_claimingBigband = true;
     setProfile(QStringLiteral("bigband"));
 }

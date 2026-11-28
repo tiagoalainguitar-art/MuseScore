@@ -9,8 +9,9 @@ import QtQuick.Layouts
 import Muse.Ui
 import Muse.UiComponents
 
-// O ditado na Conversa: com o modelo instalado, o botão do microfone (ditar de uma gravação) e o idioma; sem ele, o botão
-// "Baixar o ditado" (com confirmação, andamento e Cancelar). O texto reconhecido vai para a caixa de pedido, sem enviar.
+// O ditado na Conversa: com o modelo instalado, o botão do microfone (toque, fale, toque de novo), "Escolher áudio" (uma
+// gravação já feita) e o idioma; sem ele, o botão "Baixar o ditado" (com confirmação, andamento e Cancelar). O texto
+// reconhecido vai para a caixa de pedido, sem enviar.
 ColumnLayout {
     id: root
 
@@ -28,11 +29,18 @@ ColumnLayout {
 
     signal transcribed(string text)
 
-    // Só para o teste da tela: ditar um arquivo sem o seletor, e as escolhas dos botões.
+    // Só para o teste da tela: ditar um arquivo sem o seletor, gravar e parar pelo microfone, e as escolhas dos botões.
     function dictateFile(path) {
         root.status = ""
         mic.transcribe(path)
     }
+
+    function toggleMic() {
+        root.status = ""
+        mic.toggle()
+    }
+
+    readonly property bool micRecording: mic.recording
 
     function startDownload() {
         root.confirming = false
@@ -58,7 +66,7 @@ ColumnLayout {
         }
     }
 
-    // Instalado: microfone e idioma
+    // Instalado: microfone, escolher um áudio e o idioma
     RowLayout {
         Layout.fillWidth: true
         visible: root.installed
@@ -81,6 +89,31 @@ ColumnLayout {
             }
         }
 
+        FlatButton {
+            Layout.fillWidth: true
+
+            text: qsTrc("atelier", "Escolher áudio")
+            minWidth: 0
+            enabled: !!root.bridge && root.bridge.connected && !root.bridge.workBusy && !mic.recording
+            toolTipTitle: qsTrc("atelier", "Ditar de uma gravação já feita")
+            toolTipDescription: qsTrc("atelier", "Uma gravação do celular ou do Gravador de Voz do Windows.")
+
+            navigation.panel: root.navigationPanel
+            navigation.row: root.navigationRowStart
+            navigation.column: 1
+
+            onClicked: {
+                root.status = ""
+                mic.chooseAndTranscribe()
+            }
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        visible: root.installed
+        spacing: 6
+
         StyledDropdown {
             id: languagePicker
 
@@ -93,7 +126,7 @@ ColumnLayout {
 
             navigation.panel: root.navigationPanel
             navigation.row: root.navigationRowStart
-            navigation.column: 1
+            navigation.column: 2
 
             onActivated: function(index, value) {
                 languagePicker.currentIndex = index
@@ -196,7 +229,8 @@ ColumnLayout {
     }
 
     Lbl {
-        text: qsTrc("atelier", "Dica: Windows + H dita direto na caixa de pedido.")
+        text: root.installed ? qsTrc("atelier", "Toque no microfone, fale e toque de novo. Windows + H também dita direto na caixa.")
+                             : qsTrc("atelier", "Dica: Windows + H dita direto na caixa de pedido.")
         dim: true
         maximumLineCount: 2
     }

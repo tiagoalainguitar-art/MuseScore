@@ -28,8 +28,15 @@ ColumnLayout {
     property string bass: "contrabaixo"
     property bool guitar: true
     property string status: ""
+    property bool confirmFormation: false   // "A formação de agora será trocada pela de big band. Continuar?"
 
-    readonly property var keys: ["C", "F", "Bb", "Eb", "Ab", "Db", "G", "D", "A", "E", "Cm", "Fm", "Gm", "Dm", "Am", "Bbm", "Ebm"]
+    // As tonalidades com o nome em português (o valor é o que o cérebro entende)
+    readonly property var keys: [{ "text": "Dó maior", "value": "C" }, { "text": "Fá maior", "value": "F" }, { "text": "Si♭ maior", "value": "Bb" },
+                                 { "text": "Mi♭ maior", "value": "Eb" }, { "text": "Lá♭ maior", "value": "Ab" }, { "text": "Ré♭ maior", "value": "Db" },
+                                 { "text": "Sol maior", "value": "G" }, { "text": "Ré maior", "value": "D" }, { "text": "Lá maior", "value": "A" },
+                                 { "text": "Mi maior", "value": "E" }, { "text": "Dó menor", "value": "Cm" }, { "text": "Fá menor", "value": "Fm" },
+                                 { "text": "Sol menor", "value": "Gm" }, { "text": "Ré menor", "value": "Dm" }, { "text": "Lá menor", "value": "Am" },
+                                 { "text": "Si♭ menor", "value": "Bbm" }, { "text": "Mi♭ menor", "value": "Ebm" }]
     readonly property var meters: ["4/4", "3/4", "2/2", "6/8", "5/4"]
 
     // A função do botão "Criar e abrir" (o teste da tela chama a mesma).
@@ -38,6 +45,31 @@ ColumnLayout {
         root.bridge.newBigbandScore({ "titulo": root.title.trim() !== "" ? root.title.trim() : qsTrc("atelier", "Big band"), "compassos": root.measures,
                                       "tonalidade": root.key, "compasso": root.meter, "andamento": root.tempo,
                                       "baixo": root.bass, "guitarra": root.guitar })
+    }
+
+    function keyIndex(value) {
+        for (let i = 0; i < root.keys.length; ++i) {
+            if (root.keys[i].value === value) {
+                return i
+            }
+        }
+        return 0
+    }
+
+    // "Continuar" da confirmação (o teste da tela chama a mesma)
+    function useFormation() {
+        root.confirmFormation = false
+        root.status = ""
+        root.bridge.useBigbandFormation()
+    }
+
+    function confirmText() {
+        const name = root.bridge ? root.bridge.bigbandFormationName() : ""
+        let text = qsTrc("atelier", "A formação de agora será trocada pela de big band. Continuar?")
+        if (name !== qsTrc("atelier", "Big band")) {
+            text += "\n" + qsTrc("atelier", "Já existe uma formação “Big band”: ela fica como está, e a nova é guardada como “%1”.").arg(name)
+        }
+        return text
     }
 
     function simpleModel(items) {
@@ -86,7 +118,7 @@ ColumnLayout {
             navigation.column: 0
             onClicked: {
                 root.status = ""
-                root.bridge.useBigbandFormation()
+                root.confirmFormation = true
             }
         }
 
@@ -113,6 +145,40 @@ ColumnLayout {
                 root.status = ""
                 root.bridge.setProfile("bigband")
             }
+        }
+    }
+
+    // Confirmação antes de trocar a formação escolhida
+    Lbl {
+        visible: root.confirmFormation
+        text: root.confirmFormation ? root.confirmText() : ""
+        maximumLineCount: 6
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        visible: root.confirmFormation
+        spacing: 6
+
+        FlatButton {
+            Layout.fillWidth: true
+            text: qsTrc("atelier", "Continuar")
+            accentButton: true
+            minWidth: 0
+            navigation.panel: root.navigationPanel
+            navigation.row: root.navigationRowStart + 8
+            navigation.column: 0
+            onClicked: root.useFormation()
+        }
+
+        FlatButton {
+            Layout.fillWidth: true
+            text: qsTrc("atelier", "Agora não")
+            minWidth: 0
+            navigation.panel: root.navigationPanel
+            navigation.row: root.navigationRowStart + 8
+            navigation.column: 1
+            onClicked: root.confirmFormation = false
         }
     }
 
@@ -167,10 +233,10 @@ ColumnLayout {
                 id: keyPicker
 
                 Layout.fillWidth: true
-                Layout.preferredWidth: 60
+                Layout.preferredWidth: 130   // "Si♭ maior" inteiro em 220 px; a fórmula fica com o resto
 
-                model: root.simpleModel(root.keys)
-                currentIndex: root.keys.indexOf(root.key)
+                model: root.keys
+                currentIndex: root.keyIndex(root.key)
 
                 navigation.panel: root.navigationPanel
                 navigation.row: root.navigationRowStart + 4

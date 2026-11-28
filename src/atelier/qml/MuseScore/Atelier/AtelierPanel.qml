@@ -24,16 +24,16 @@ Item {
 
     // Só para o teste automático (ver fork/LEIA-ME.md): abre numa aba e/ou com o painel mais estreito.
     // A aba aberta: a posição dela no StackLayout (0 Conversa, 1 Formação, 2 Caderno, 3 Ideias, 4 Versões e Backups, 5 Compor,
-    // 6 Biblioteca, 7 Voz, 8 Reaper). Lembrada entre uma sessão e outra, junto com a parte de cada aba.
+    // 6 Biblioteca, 7 Voz, 8 Reaper, 9 Gravar). Lembrada entre uma sessão e outra, junto com a parte de cada aba.
     property int currentTab: 0
-    readonly property var views: [chatView, formationView, notebookView, ideasTab, historyView, comporView, libraryView, voiceView, reaperView]
+    readonly property var views: [chatView, formationView, notebookView, ideasTab, historyView, comporView, libraryView, voiceView, reaperView, gravarView]
     readonly property var currentView: root.views[root.currentTab]
 
     Component.onCompleted: {
         if (atelierBridge.testTab >= 0) {
             root.currentTab = atelierBridge.testTab
         } else {
-            root.currentTab = Math.max(0, Math.min(8, atelierBridge.savedTab()))
+            root.currentTab = Math.max(0, Math.min(9, atelierBridge.savedTab()))
         }
         if (atelierBridge.testSection < 0) {
             for (let i = 3; i <= 8; ++i) {
@@ -376,7 +376,10 @@ Item {
             case 6:
                 qmlTest2.note(last.ok && last.data.parte === 2 && last.data.de === 5 && last.data.assunto === "harmonia" && gi.info.indexOf("Copiado") === 0,
                               "Biblioteca: copiar o texto pronto (assunto e parte 2 de 5)", gi.info)
-                atelierBridge.useBigbandFormation()
+                formationView.bigbandBox.confirmFormation = true
+                qmlTest2.note(formationView.bigbandBox.confirmText().indexOf("será trocada") > 0 && !atelierBridge.workBusy,
+                              "Formação: Usar a formação de big band pede confirmação antes de trocar", formationView.bigbandBox.confirmText())
+                formationView.bigbandBox.useFormation()
                 qmlTest2.wait("bbFormation")
                 break
             case 7:
@@ -387,6 +390,8 @@ Item {
                 break
             case 8:
                 qmlTest2.note(qmlTest2.savedNames().indexOf("Big band") >= 0, "Formação: e fica guardada como a formação \"Big band\"", qmlTest2.savedNames().join(", "))
+                qmlTest2.note(atelierBridge.bigbandFormationName() === "Big band (2)" && formationView.bigbandBox.confirmText().indexOf("Big band (2)") > 0,
+                              "Formação: usar de novo não sobrescreve a guardada (a próxima seria \"Big band (2)\", e a confirmação diz)", atelierBridge.bigbandFormationName())
                 qmlTest2.note(comporView.sectionNames.length === 6 && comporView.sectionNames[5] === "Big band", "Compor: a parte Big band aparece na obra de big band")
                 atelierBridge.showTab(5)
                 comporView.section = 5
@@ -400,7 +405,7 @@ Item {
                 qmlTest2.wait("bbUnderstand")
                 break
             case 10:
-                qmlTest2.note(last.ok && bb.info !== "", "Big band: O que entendi", bb.info)
+                qmlTest2.note(last.ok && bb.info !== "" && bb.plan !== null && bb.planCommand === bb.command, "Big band: O que entendi (o plano fica para o Arranjar)", bb.info)
                 atelierBridge.autotestSelectStaff(5, 0, 3)
                 bb.arrange()
                 qmlTest2.wait("bbArrange")
@@ -417,12 +422,11 @@ Item {
                 qmlTest2.note(last.ok && atelierBridge.hasProposal, "Big band: Escrever o baixo", String(last.message).substring(0, 120))
                 atelierBridge.rejectProposal()
                 atelierBridge.autotestSelectStaff(0, 0, 7)
-                bb.drumNotation = "barras"
                 bb.writeDrums()
                 qmlTest2.wait("bbDrums")
                 break
             case 13:
-                qmlTest2.note(last.ok && atelierBridge.hasProposal, "Big band: Escrever a bateria (em barras)", String(last.message).substring(0, 120))
+                qmlTest2.note(last.ok && atelierBridge.hasProposal, "Big band: Escrever a bateria (levada escrita)", String(last.message).substring(0, 120))
                 atelierBridge.rejectProposal()
                 atelierBridge.formation = qmlTest2.savedFormation   // a formação do compositor volta como estava
                 atelierBridge.autotestNote("=== teste automatico terminou ===")
@@ -435,10 +439,274 @@ Item {
         }
     }
 
+    // Só para o teste automático (ATELIER_AUTOTEST_MODE=gravar): a área Gravar e o microfone da Conversa, pelas funções das
+    // próprias telas. Use com ui3/obras/gravar.musicxml (violino e piano, 3/4, Ré menor, semínima = 96), o cérebro de teste da
+    // onda B (ui3/cerebro_ui3.py: microfone e alto-falante de mentira, ditado de mentira já instalado com
+    // FALSO_DITADO_INSTALADO=1, e FALSO_IDEIA=1 com a pasta de ideias no config.json, para a gravação "Refrão" do celular).
+    QtObject {
+        id: qmlTest3
+
+        property bool finished: false
+        property int step: 0
+        property int warmUp: 0
+        property int ticks: 0
+        property int sleep: 0
+        property string waiting: ""
+        property string firstTake: ""
+        property int partsBefore: 0
+        property var hit: ({ "key": "", "ok": false, "data": null, "message": "" })
+
+        function note(ok, what, detail) {
+            atelierBridge.autotestNote("  [" + (ok ? "ok" : "FALHOU") + "] " + what + (detail ? ": " + detail : ""))
+        }
+
+        function wait(key) {
+            qmlTest3.waiting = key
+            qmlTest3.ticks = 0
+        }
+
+        function phoneTake() {
+            for (let i = 0; i < gravarView.takes.length; ++i) {
+                if (gravarView.takes[i].origem === "celular") {
+                    return gravarView.takes[i]
+                }
+            }
+            return null
+        }
+
+        function run() {
+            if (++qmlTest3.warmUp < 5) {
+                if (qmlTest3.warmUp === 1) {
+                    atelierBridge.autotestNote("  [roteiro da tela esquentando]")
+                }
+                return
+            }
+            if (qmlTest3.sleep > 0) {
+                --qmlTest3.sleep
+                return
+            }
+            if (qmlTest3.waiting !== "") {
+                if (++qmlTest3.ticks < 100) {
+                    return
+                }
+                qmlTest3.note(false, "esperando a resposta de " + qmlTest3.waiting)
+                qmlTest3.waiting = ""
+            }
+            const last = qmlTest3.hit
+            const gv = gravarView
+            // Só para as capturas de tela: ATELIER_AUTOTEST_PARAR_EM para o roteiro num passo, com a tela que interessa à vista.
+            const stopAt = atelierBridge.autotestEnv("ATELIER_AUTOTEST_PARAR_EM")
+            if (stopAt !== "" && Number(stopAt) === qmlTest3.step) {
+                gv.hintsOpen = qmlTest3.step <= 3   // no começo, com as indicações abertas
+                atelierBridge.autotestNote("=== teste automatico terminou ===")
+                qmlTest3.finished = true
+                return
+            }
+            switch (qmlTest3.step++) {
+            case 0: {
+                atelierBridge.autotestNote("G0 inicio pela tela (gravar, ouvir, enviar, celular, ditado)")
+                root.currentTab = 9
+                qmlTest3.partsBefore = atelierBridge.partList().length
+                const d = atelierBridge.scoreDefaults()
+                qmlTest3.note(d.time_signature === "3/4" && Math.round(d.bpm) === 96 && d.key_fifths === -1 && d.key_mode === "menor",
+                              "A ponte lê da partitura o compasso, o andamento e o tom do ponto de inserção", JSON.stringify(d))
+                qmlTest3.note(gv.defaultsText() === "3/4 · semínima = 96 · Ré menor", "A tela mostra o que a partitura diz, em português", gv.defaultsText())
+                gv.refresh()
+                qmlTest3.wait("gravarLista")
+                break
+            }
+            case 1:
+                qmlTest3.note(last.ok && gv.takes.length === 0 && gv.phone.length === 1 && gv.phone[0].rotulo === "Refrão" && gv.phone[0].papel === "melodia",
+                              "A lista mostra a gravação do celular, com o que ela é", JSON.stringify(gv.phone))
+                gv.hText = "12/8, blues lento"
+                gv.checkHints()
+                qmlTest3.wait("gravarDicas")
+                break
+            case 2:
+                qmlTest3.note(last.ok && gv.understood.indexOf("12/8") >= 0, "Indicações: o que o cérebro entendeu aparece embaixo", gv.understood)
+                gv.hText = ""
+                gv.source = "canto"
+                gv.record()
+                qmlTest3.wait("recordStart")
+                break
+            case 3:
+                qmlTest3.note(last.ok && gv.recording, "Gravar: o cérebro começa a gravar (microfone de mentira)", JSON.stringify(atelierBridge.recorder))
+                qmlTest3.sleep = 6
+                break
+            case 4: {
+                const r = atelierBridge.recorder
+                qmlTest3.note(gv.recording && Number(r.segundos) > 2 && Number(r.nivel) > 0.2, "Gravando: o tempo passa e o medidor de volume mexe",
+                              "segundos=" + r.segundos + " nivel=" + r.nivel)
+                gv.stop()
+                qmlTest3.wait("recordStop")
+                break
+            }
+            case 5:
+                qmlTest3.note(last.ok && !!last.data.take && last.data.take.fonte === "canto", "Parar: a gravação vira uma tomada (canto)",
+                              last.ok ? last.data.take.id : last.message)
+                qmlTest3.firstTake = last.ok ? last.data.take.id : ""
+                gv.refresh()
+                qmlTest3.wait("gravarLista")
+                break
+            case 6:
+                qmlTest3.note(!gv.recording && gv.takes.length === 1 && gv.takes[0].id === qmlTest3.firstTake && gv.takes[0].origem === "gravação",
+                              "A tomada aparece na lista e o medidor some", gv.takes.length + " tomada(s)")
+                gv.rename(gv.takes[0], "Melodia do tema")
+                qmlTest3.wait("gravarAlterar")
+                break
+            case 7:
+                qmlTest3.note(last.ok && last.data.rotulo === "Melodia do tema", "O nome da tomada fica guardado", last.ok ? last.data.rotulo : last.message)
+                gv.setRole(gv.takes[0], "melodia")
+                qmlTest3.wait("gravarAlterar")
+                break
+            case 8:
+                qmlTest3.note(last.ok && last.data.papel === "melodia", "O papel (melodia) fica guardado")
+                gv.play(qmlTest3.firstTake, false)
+                qmlTest3.wait("play")
+                break
+            case 9:
+                qmlTest3.note(last.ok && gv.isPlaying(qmlTest3.firstTake), "Ouvir: o cérebro toca a tomada", JSON.stringify(atelierBridge.player))
+                atelierBridge.callTool("testeSaida", "GET", "/teste/saida", {}, {})
+                qmlTest3.wait("testeSaida")
+                break
+            case 10:
+                qmlTest3.note(last.ok && last.data.tocado === 1 && last.data.ultimo_s > 3, "O som foi para a saída do cérebro (de mentira)", JSON.stringify(last.data))
+                gv.play(qmlTest3.firstTake, false)   // de novo: para
+                qmlTest3.sleep = 2
+                break
+            case 11:
+                qmlTest3.note(!gv.isPlaying(qmlTest3.firstTake), "Parar a reprodução")
+                gv.useSelected = false
+                gv.send(qmlTest3.firstTake)
+                qmlTest3.wait("gravarEnviar")
+                break
+            case 12: {
+                const t = last.ok ? last.data.transcricao : null
+                qmlTest3.note(last.ok && atelierBridge.hasProposal && gv.lastSummary.indexOf("Entendi") === 0 && atelierBridge.partList().length === qmlTest3.partsBefore + 1,
+                              "Enviar para a partitura: proposta em vermelho numa pauta nova, com o Entendi", gv.lastSummary)
+                qmlTest3.note(!!t && t.compasso === "3/4" && t.compasso_origem === "partitura" && t.tom_origem === "partitura",
+                              "Sem indicação, valem o compasso e o tom da partitura", t ? t.compasso + " " + t.compasso_origem + " · " + t.tom + " " + t.tom_origem : "")
+                gv.hMeter = "4/4"
+                gv.retry()
+                qmlTest3.wait("gravarEnviar")
+                break
+            }
+            case 13: {
+                const t = last.ok ? last.data.transcricao : null
+                qmlTest3.note(last.ok && atelierBridge.hasProposal && !!t && t.compasso === "4/4" && t.compasso_origem === "dica"
+                              && atelierBridge.partList().length === qmlTest3.partsBefore + 1,
+                              "Tentar de novo com a indicação corrigida troca a proposta (sem empilhar outra pauta)", t ? t.compasso + " " + t.compasso_origem : last.message)
+                gv.hMeter = ""
+                atelierBridge.acceptProposal()
+                qmlTest3.wait("gravarEnviado")
+                break
+            }
+            case 14:
+                qmlTest3.note(last.ok && last.data.status === "enviado", "Aceitar marca a tomada como enviada")
+                gv.refresh()
+                qmlTest3.wait("gravarLista")
+                break
+            case 15:
+                qmlTest3.note(gv.takes.length === 1 && gv.takes[0].status === "enviado" && !!gv.takes[0].resumo, "A lista mostra a tomada enviada, com o resumo")
+                gv.bringPhone(gv.phone[0], "", true)
+                qmlTest3.wait("gravarImportar")
+                break
+            case 16:
+                qmlTest3.note(last.ok && last.data.origem === "celular" && last.data.rotulo === "Refrão", "Celular: Enviar traz a gravação para as tomadas (cópia)")
+                qmlTest3.wait("gravarEnviar")
+                break
+            case 17:
+                qmlTest3.note(last.ok && atelierBridge.hasProposal, "e ela vai para a partitura como proposta", gv.lastSummary)
+                atelierBridge.rejectProposal()
+                gv.refresh()
+                qmlTest3.wait("gravarLista")
+                break
+            case 18: {
+                const pt = qmlTest3.phoneTake()
+                qmlTest3.note(gv.phone.length === 0 && gv.takes.length === 2 && pt !== null, "A do celular sai da parte do celular e fica como tomada \"do celular\"")
+                gv.remove(pt)
+                qmlTest3.wait("gravarApagar")
+                break
+            }
+            case 19:
+                qmlTest3.note(last.ok && last.data.apagado === true, "Apagar manda a tomada para a lixeira")
+                gv.refresh()
+                qmlTest3.wait("gravarLista")
+                break
+            case 20:
+                qmlTest3.note(gv.takes.length === 1 && gv.phone.length === 0, "A lista fica com uma tomada (a apagada não volta como do celular)")
+                gv.metronome = true
+                gv.countIn = 1
+                gv.hTempo = "lento"
+                gv.record()
+                qmlTest3.wait("recordStart")
+                break
+            case 21:
+                qmlTest3.note(last.ok && !!atelierBridge.recorder.metronomo && atelierBridge.recorder.metronomo.compasso === "3/4",
+                              "Metrônomo ligado: grava com contagem e clique, no compasso da partitura", JSON.stringify(atelierBridge.recorder.metronomo))
+                qmlTest3.sleep = 2
+                break
+            case 22:
+                gv.cancel()
+                qmlTest3.wait("recordCancel")
+                break
+            case 23:
+                gv.metronome = false
+                gv.hTempo = ""
+                gv.refresh()
+                qmlTest3.wait("gravarLista")
+                break
+            case 24:
+                qmlTest3.note(!gv.recording && gv.takes.length === 1, "Cancelar descarta a gravação (nenhuma tomada nova)")
+                root.currentTab = 0
+                atelierBridge.command = "Orquestre"
+                chatView.dictation.toggleMic()
+                qmlTest3.wait("recordStart")
+                break
+            case 25:
+                qmlTest3.note(last.ok && chatView.dictation.micRecording, "Conversa: o microfone começa a gravar o ditado", JSON.stringify(atelierBridge.recorder))
+                qmlTest3.sleep = 4
+                break
+            case 26:
+                chatView.dictation.toggleMic()
+                qmlTest3.wait("dictationChat")
+                break
+            case 27:
+                qmlTest3.note(last.ok && atelierBridge.command.indexOf("Orquestre ") === 0 && atelierBridge.command.indexOf("cordas") > 0,
+                              "Parar: o texto ditado entra na caixa, depois do que já estava", atelierBridge.command)
+                qmlTest3.note(!atelierBridge.busy && atelierBridge.messages.length === 0 && atelierBridge.recorder.estado === "parado",
+                              "Nada foi enviado ao chat e o microfone parou")
+                gv.refresh()
+                qmlTest3.wait("gravarLista")
+                break
+            case 28:
+                qmlTest3.note(gv.takes.length === 1, "O ditado não vira tomada")
+                atelierBridge.command = ""
+                atelierBridge.autotestNote("=== teste automatico terminou ===")
+                qmlTest3.finished = true
+                break
+            default:
+                qmlTest3.finished = true
+                break
+            }
+        }
+    }
+
     Connections {
         target: atelierBridge
 
         function onQmlTestTick() {
+            if (atelierBridge.autotestEnv("ATELIER_AUTOTEST_MODE") === "gravar") {
+                if (!qmlTest3.finished) {
+                    try {
+                        qmlTest3.run()
+                    } catch (e3) {
+                        atelierBridge.autotestNote("  [FALHOU] erro no roteiro da tela: " + e3)
+                        qmlTest3.finished = true
+                    }
+                }
+                return
+            }
             if (atelierBridge.autotestEnv("ATELIER_AUTOTEST_MODE") === "qml2") {
                 if (!qmlTest2.finished) {
                     try {
@@ -468,6 +736,10 @@ Item {
             if (key === qmlTest2.waiting) {
                 qmlTest2.hit = { "key": key, "ok": ok, "data": data, "message": message }
                 qmlTest2.waiting = ""
+            }
+            if (key === qmlTest3.waiting) {
+                qmlTest3.hit = { "key": key, "ok": ok, "data": data, "message": message }
+                qmlTest3.waiting = ""
             }
         }
     }
@@ -562,6 +834,7 @@ Item {
                 groups: [
                     { "title": qsTrc("atelier", "Escrever"), "items": [{ "label": qsTrc("atelier", "Conversa"), "stack": 0 },
                                                                           { "label": qsTrc("atelier", "Compor"), "stack": 5 },
+                                                                          { "label": qsTrc("atelier", "Gravar"), "stack": 9 },
                                                                           { "label": qsTrc("atelier", "Voz"), "stack": 7 }] },
                     { "title": qsTrc("atelier", "Obra"), "items": [{ "label": qsTrc("atelier", "Formação"), "stack": 1 },
                                                                      { "label": qsTrc("atelier", "Caderno"), "stack": 2 },
@@ -600,6 +873,20 @@ Item {
                 navigation.column: 2
 
                 onClicked: root.currentTab = 5
+            }
+
+            FlatButton {
+                icon: IconCode.MICROPHONE
+                accentButton: root.currentTab === 9
+                toolTipTitle: qsTrc("atelier", "Gravar")
+                toolTipDescription: qsTrc("atelier", "Cante ou toque; ouça e, se gostar, envie para a partitura.")
+                accessible.name: qsTrc("atelier", "Gravar")
+
+                navigation.panel: navPanel
+                navigation.row: 0
+                navigation.column: 3
+
+                onClicked: root.currentTab = 9
             }
         }
 
@@ -695,6 +982,14 @@ Item {
                 bridge: atelierBridge
                 navigationPanel: navPanel
                 navigationRowStart: 4000
+            }
+
+            GravarView {
+                id: gravarView
+
+                bridge: atelierBridge
+                navigationPanel: navPanel
+                navigationRowStart: 6000
             }
         }
 

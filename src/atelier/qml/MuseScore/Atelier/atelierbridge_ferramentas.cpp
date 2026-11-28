@@ -588,7 +588,11 @@ void AtelierBridge::callTool(const QString& key, const QString& verb, const QStr
     } else {
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         const QByteArray data = QJsonDocument(json).toJson(QJsonDocument::Compact);
-        reply = verb == "PUT" ? m_network.put(request, data) : m_network.post(request, data);
+        if (verb == "PATCH") {
+            reply = m_network.sendCustomRequest(request, QByteArrayLiteral("PATCH"), data);
+        } else {
+            reply = verb == "PUT" ? m_network.put(request, data) : m_network.post(request, data);
+        }
     }
 
     if (busy) {
@@ -597,7 +601,17 @@ void AtelierBridge::callTool(const QString& key, const QString& verb, const QStr
         setToolBusy(true, options.value("label").toString());
     }
     const INotationWeakPtr weakNotation = notation;
-    connect(reply, &QNetworkReply::finished, this, [this, reply, key, applyMode, busy, timeoutMs, weakNotation, stamp]() {
+    const QString timeoutMessage = options.value("timeoutMessage").toString();   // a tela pode dizer o que fazer (o ditado, por exemplo)
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key, applyMode, busy, timeoutMs, weakNotation, stamp, timeoutMessage]() {
+        if (!timeoutMessage.isEmpty() && reply->error() == QNetworkReply::TimeoutError) {
+            reply->deleteLater();
+            if (busy && m_toolReply == reply) {
+                m_toolReply = nullptr;
+                setToolBusy(false);
+            }
+            finishTool(key, false, QVariant(), timeoutMessage);
+            return;
+        }
         onToolReply(reply, key, applyMode, busy, timeoutMs, weakNotation, stamp);
     });
 }
@@ -794,15 +808,21 @@ void AtelierBridge::setProfile(const QString& id)
     callApi("PUT", QStringLiteral("/v1/notebook/profile"), jsonOf({ { "work", work }, { "profile", id } }),
             [this, work, id](int status, const QJsonDocument& json) {
         if (work != m_workId) {
+            m_claimingBigband = false;   // outra obra ficou aberta: a próxima leitura desta tenta de novo
             return;
         }
         if (status != 200) {
+            m_claimingBigband = false;
             finishTool(QStringLiteral("perfil"), false, QVariant(), apiError(status, json));
             return;
         }
         noteNotebookWrite();
         m_profile = id;
         emit profileChanged();
+        if (m_claimingBigband && id == QLatin1String("bigband")) {
+            m_claimingBigband = false;
+            qunsetenv("ATELIER_BIGBAND_NOVA");   // só agora: se a gravação do tipo falhasse, a próxima abertura tentaria de novo
+        }
         finishTool(QStringLiteral("perfil"), true, QVariant(), QString());
     });
 }

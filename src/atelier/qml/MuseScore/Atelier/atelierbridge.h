@@ -111,6 +111,10 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     // ditado (cérebro: /v1/dictation/*): o estado do modelo (instalado, baixando, porcentagem, idioma...)
     Q_PROPERTY(QVariantMap dictation READ dictation NOTIFY dictationChanged)
 
+    // gravar pelo cérebro (área Gravar e o microfone da Conversa) e ouvir pelo cérebro (o MuseScore daqui não toca áudio sozinho)
+    Q_PROPERTY(QVariantMap recorder READ recorder NOTIFY recorderChanged)   // GET /v1/voz2/gravacao/estado (estado, segundos, nivel, finalidade...)
+    Q_PROPERTY(QVariantMap player READ player NOTIFY playerChanged)         // GET /v1/voz2/reproducao/estado (tocando, id, segundos, duracao)
+
     // só para o teste automático: ATELIER_AUTOTEST_ABA (aba aberta ao ligar) e ATELIER_AUTOTEST_LARGURA (painel mais estreito)
     Q_PROPERTY(int testTab READ testTab CONSTANT)
     Q_PROPERTY(int testWidth READ testWidth CONSTANT)
@@ -190,6 +194,8 @@ public:
     QString libraryFolder() const { return m_libraryFolder; }
     QString profile() const { return m_profile; }
     QVariantMap dictation() const { return m_dictation; }
+    QVariantMap recorder() const { return m_recorder; }
+    QVariantMap player() const { return m_player; }
 
     Q_INVOKABLE void refreshHealth();
     Q_INVOKABLE void sendSelection();
@@ -280,12 +286,26 @@ public:
     Q_INVOKABLE void cancelDictationDownload();
     Q_INVOKABLE void setDictationLanguage(const QString& language);   // "pt", "en" ou "auto"
 
+    // gravar e ouvir (ver atelierbridge_gravar.cpp). kind: "tomada" (área Gravar) ou "ditado" (o microfone da Conversa).
+    //  O estado é consultado a cada 150 ms pelo relógio do C++ enquanto grava (e a cada 400 ms enquanto toca).
+    Q_INVOKABLE void startRecording(const QString& kind, const QVariantMap& body);   // responde em toolFinished("recordStart")
+    Q_INVOKABLE void stopRecording();                                                // a tomada: toolFinished("recordStop", ok, {take})
+    Q_INVOKABLE void cancelRecording();
+    Q_INVOKABLE void refreshRecorder();
+    Q_INVOKABLE void playAudio(const QVariantMap& body);                             // {take_id} ou {idea_id}: toolFinished("play")
+    Q_INVOKABLE void stopAudio();
+    Q_INVOKABLE QVariantMap scoreDefaults() const;   // compasso, andamento (semínimas) e tom no ponto de inserção (seleção ou compasso 1)
+
     // big band: a formação pronta (vira a formação escolhida e uma formação salva) e a partitura nova, aberta no MuseScore
     Q_INVOKABLE void useBigbandFormation();
+    Q_INVOKABLE QString bigbandFormationName() const;   // "Big band", ou "Big band (2)" se já existe uma com esse nome (nunca sobrescreve)
     Q_INVOKABLE void newBigbandScore(const QVariantMap& body);
 
 signals:
     void dictationChanged();
+    void recorderChanged();
+    void playerChanged();
+    void proposalAccepted();   // a proposta pendente foi aceita (Aceitar, edição da partitura ou um pedido novo)
     void toolBusyChanged();
     void selectionInfoChanged();
     void workBusyChanged();
@@ -434,6 +454,10 @@ private:
     // ditado e big band (atelierbridge_onda.cpp)
     void setDictation(const QVariantMap& state);
     void pollDictation();
+    void setRecorder(const QVariantMap& state);
+    void pollRecorder();
+    void setPlayer(const QVariantMap& state);
+    void pollPlayer();
     void claimNewBigbandScore();   // a partitura nova de big band que este Atelier criou: o tipo da obra vira Big band
 
     // teste automático (só com a variável de ambiente ATELIER_AUTOTEST; ver fork/LEIA-ME.md)
@@ -577,6 +601,17 @@ private:
     QVariantMap m_dictation;
     QTimer m_dictationTimer;                 // consulta o andamento do download a cada segundo
     bool m_dictationPollPending = false;
+    int m_dictationFailures = 0;             // consultas seguidas sem resposta (para de esperar depois de MAX_JOB_FAILURES)
+    bool m_claimingBigband = false;          // o tipo Big band da partitura nova está sendo gravado (o aviso só sai se der certo)
+
+    // gravar e ouvir
+    QVariantMap m_recorder;
+    QTimer m_recorderTimer;
+    bool m_recorderPollPending = false;
+    int m_recorderFailures = 0;
+    QVariantMap m_player;
+    QTimer m_playerTimer;
+    bool m_playerPollPending = false;
 
     // teste automático
     QTimer m_autotestTimer;

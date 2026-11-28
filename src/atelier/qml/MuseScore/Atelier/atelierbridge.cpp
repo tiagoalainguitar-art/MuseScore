@@ -90,6 +90,8 @@ AtelierBridge::AtelierBridge(QObject* parent)
     });
     connect(&m_jobTimer, &QTimer::timeout, this, &AtelierBridge::pollLibraryJob);
     connect(&m_dictationTimer, &QTimer::timeout, this, &AtelierBridge::pollDictation);
+    connect(&m_recorderTimer, &QTimer::timeout, this, &AtelierBridge::pollRecorder);
+    connect(&m_playerTimer, &QTimer::timeout, this, &AtelierBridge::pollPlayer);
 
     loadStoredFormation();
     // currentMasterNotationChanged() e currentProjectChanged() são a mesma notificação: uma assinatura só.
@@ -128,6 +130,8 @@ AtelierBridge::~AtelierBridge()
     m_selectionTimer.stop();
     m_jobTimer.stop();
     m_dictationTimer.stop();
+    m_recorderTimer.stop();
+    m_playerTimer.stop();
     m_autotestTimer.stop();
     for (QNetworkReply* reply : { m_proposalReply.data(), m_toolReply.data() }) {
         if (reply) {
@@ -894,6 +898,7 @@ void AtelierBridge::acceptProposal()
         removeProposalColor(notation);
     }
     backup()->requestBackup(QStringLiteral("proposta aceita"));
+    emit proposalAccepted();
 }
 
 void AtelierBridge::rejectProposal()
@@ -972,6 +977,7 @@ void AtelierBridge::onUndoStackChanged()
     }
     // O compositor editou a partitura: a proposta fica valendo (tira a cor).
     removeProposalColor(notation);
+    emit proposalAccepted();
     setExplanation(m_explanation + tr("\n\n(A proposta foi aceita porque você editou a partitura.)"));
     backup()->requestBackup(QStringLiteral("proposta aceita"));
 }
@@ -2733,7 +2739,8 @@ void AtelierBridge::autotestStep()
         return;
     }
     if (mode == QLatin1String("inserir") || mode == QLatin1String("compor") || mode == QLatin1String("biblioteca")
-        || mode == QLatin1String("voz") || mode == QLatin1String("reaper") || mode == QLatin1String("ferramentas") || mode == QLatin1String("qml") || mode == QLatin1String("qml2")) {
+        || mode == QLatin1String("voz") || mode == QLatin1String("reaper") || mode == QLatin1String("ferramentas") || mode == QLatin1String("qml") || mode == QLatin1String("qml2")
+        || mode == QLatin1String("gravar")) {
         autotestFerramentasStep(notation);
         return;
     }

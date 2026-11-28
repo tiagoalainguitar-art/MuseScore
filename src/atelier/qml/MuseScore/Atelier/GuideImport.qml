@@ -33,6 +33,8 @@ ColumnLayout {
     property int editing: 0                 // a regra em edição (0: nenhuma)
     property string editText: ""
     property string editSource: ""
+    property string editExample: ""
+    property string editWarning: ""
     property string notice: ""
     property string info: ""
 
@@ -89,11 +91,13 @@ ColumnLayout {
         root.editing = rule.n
         root.editText = rule.texto
         root.editSource = rule.fonte
+        root.editExample = rule.exemplo || ""
+        root.editWarning = rule.aviso || ""
     }
 
     function saveEdit() {
         const edits = {}
-        edits[String(root.editing)] = { "texto": root.editText, "fonte": root.editSource }
+        edits[String(root.editing)] = { "texto": root.editText, "fonte": root.editSource, "exemplo": root.editExample, "aviso": root.editWarning }
         root.call("guideEdit", "POST", "/v1/guides/import/" + encodeURIComponent(root.preview.previa_id) + "/edit", { "edicoes": edits })
     }
 
@@ -257,7 +261,7 @@ ColumnLayout {
     Btn {
         Layout.fillWidth: true
 
-        text: qsTrc("atelier", "Copiar o texto pronto para o chat")
+        text: qsTrc("atelier", "Copiar o texto para o chat")
         enabled: !!root.bridge && root.bridge.connected
         view: root
         nav: 4
@@ -401,6 +405,22 @@ ColumnLayout {
                         view: root
                         nav: 21 + rule.index * 2
                         onValueChanged: root.editSource = value
+                    }
+
+                    TextBox {
+                        hint: qsTrc("atelier", "Exemplo (opcional)")
+                        value: root.editExample
+                        view: root
+                        nav: 21 + rule.index * 2
+                        onValueChanged: root.editExample = value
+                    }
+
+                    TextBox {
+                        hint: qsTrc("atelier", "Atenção (opcional)")
+                        value: root.editWarning
+                        view: root
+                        nav: 21 + rule.index * 2
+                        onValueChanged: root.editWarning = value
                     }
 
                     Flow {

@@ -103,7 +103,7 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
     }
 
     // O modo "qml" roda dentro do painel (AtelierPanel.qml): usa as funções das próprias telas, como os botões. Aqui não há o que fazer.
-    if (mode == QLatin1String("qml") || mode == QLatin1String("qml2")) {
+    if (mode == QLatin1String("qml") || mode == QLatin1String("qml2") || mode == QLatin1String("gravar")) {
         emit qmlTestTick();   // o relógio do teste continua; quem anda é o painel
         return;
     }
