@@ -108,7 +108,7 @@ public:
     Q_INVOKABLE void cancelRequest();
     Q_INVOKABLE void acceptProposal();
     Q_INVOKABLE void rejectProposal();
-    Q_INVOKABLE void flushLearning();   // o painel fechou: manda ao cérebro a versão final das propostas aceitas
+    Q_INVOKABLE void flushLearning();   // o painel foi escondido: manda uma versão final provisória (não fecha a proposta)
 
     // obra e caderno
     Q_INVOKABLE void loadWork();
@@ -181,10 +181,12 @@ private:
         std::vector<quint64> partIds;   // identificadores das pautas escritas, na ordem das operações
         int firstIdx = 0;               // posições do primeiro e do último compasso escritos
         int lastIdx = -1;
+        int measureCount = 0;           // quantos compassos a partitura tinha quando a proposta foi aplicada
     };
     QJsonArray learningTokens(const notation::INotationPtr& notation, const LearningRecord& record) const;
     void learningAccepted();
-    void finalizeLearning();
+    void finalizeLearning(bool consume = true);
+    bool learningRegionIsValid(const notation::INotationPtr& notation, const LearningRecord& record) const;
     void watchProject();
     void learningNote(const QString& line);
 
@@ -242,6 +244,7 @@ private:
     size_t m_stateIndexAfterProposal = 0;
     bool m_applying = false;
     notation::INotationWeakPtr m_watchedNotation;
+    bool m_helloRequest = false;                     // o pedido em andamento é o de teste da ponte (__hello__)
     LearningRecord m_pendingLearning;                // da proposta pendente
     std::vector<LearningRecord> m_acceptedLearning;  // aceitas e ainda sem versão final
     std::weak_ptr<project::INotationProject> m_watchedProject;

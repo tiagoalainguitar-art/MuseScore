@@ -22,9 +22,10 @@ Item {
         id: atelierBridge
     }
 
-    // Painel fechado (ou escondido): a versão final das propostas aceitas vai para o cérebro.
+    // Painel escondido (outra aba, por exemplo): manda uma versão final provisória ao cérebro, sem fechar a proposta.
+    // Só com a janela viva: com o programa fechando não se mexe na partitura.
     onVisibleChanged: {
-        if (!visible) {
+        if (!visible && Window.window && Window.window.visible) {
             atelierBridge.flushLearning()
         }
     }

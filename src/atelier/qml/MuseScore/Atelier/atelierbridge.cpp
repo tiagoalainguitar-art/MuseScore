@@ -501,6 +501,7 @@ void AtelierBridge::sendSelection()
     m_cancelRequested = false;
     m_proposalNotation = notation;
     m_pendingCommand = m_command.trimmed();
+    m_helloRequest = m_pendingCommand == QLatin1String("__hello__");   // pedido de teste da ponte: não entra no aprendizado
     setBusy(true);
     setExplanation(tr("Pedindo ao cérebro... pode levar alguns minutos. Você pode cancelar."));
 
@@ -633,7 +634,7 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
     // Para o aprendizado: as pautas que a proposta escreveu (na ordem das operações) e os compassos.
     LearningRecord learning;
     learning.proposalId = proposal.value(QStringLiteral("proposal_id")).toString();
-    learning.workId = m_workId;
+    learning.workId = m_helloRequest ? QString() : m_workId;
     learning.notation = notation;
     learning.firstIdx = std::numeric_limits<int>::max();
     learning.lastIdx = -1;
@@ -711,6 +712,7 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
     if (ok) {
         m_proposalNotation = notation;
         m_stateIndexAfterProposal = undo->currentStateIndex();
+        learning.measureCount = static_cast<int>(score->nmeasures());
         m_pendingLearning = learning;
         setHasProposal(true);
     }
@@ -1065,7 +1067,7 @@ void AtelierBridge::learningAccepted()
         return;
     }
     const QJsonArray tokens = learningTokens(notation, record);
-    if (tokens.isEmpty()) {
+    if (tokens.isEmpty() || !learningRegionIsValid(notation, record)) {
         return;
     }
 
@@ -1083,29 +1085,47 @@ void AtelierBridge::learningAccepted()
     });
 }
 
-void AtelierBridge::finalizeLearning()
+bool AtelierBridge::learningRegionIsValid(const INotationPtr& notation, const LearningRecord& record) const
+{
+    // Os compassos ficam guardados por posição: se a quantidade de compassos mudou desde que a proposta foi aplicada
+    // (a pessoa inseriu ou apagou compassos), a posição não aponta mais para a mesma região. Melhor não gravar do que
+    // gravar uma versão final de outro trecho.
+    Score* score = notation->elements()->msScore();
+    return score && record.measureCount == static_cast<int>(score->nmeasures()) && record.lastIdx < record.measureCount;
+}
+
+void AtelierBridge::finalizeLearning(bool consume)
 {
     if (m_acceptedLearning.empty()) {
         return;
     }
-    // Cada proposta aceita ganha uma versão final só: sai da lista agora (volta só se o cérebro não respondeu).
+    // consume: cada proposta aceita ganha uma versão final só; sai da lista agora (volta só se o cérebro não respondeu).
+    // Sem consume (painel escondido, a pessoa ainda pode estar editando) a lista fica como está: o cérebro guarda a
+    // última versão final recebida, então o envio seguinte (pedido ou salvar) vale por cima deste.
     std::vector<LearningRecord> records;
-    records.swap(m_acceptedLearning);
+    if (consume) {
+        records.swap(m_acceptedLearning);
+    } else {
+        records = m_acceptedLearning;
+    }
 
     INotationPtr exportedNotation;
     QString musicXml;
+    std::vector<QString> discarded;   // propostas cuja região não existe mais
     for (const LearningRecord& record : records) {
         INotationPtr notation = record.notation.lock();
         Score* score = notation ? notation->elements()->msScore() : nullptr;
         if (!score) {
+            discarded.push_back(record.proposalId);
             continue;
         }
         const QJsonArray tokens = learningTokens(notation, record);
-        const std::vector<int> numbers = musicXmlMeasureNumbers(score);
-        if (tokens.isEmpty() || record.lastIdx >= static_cast<int>(numbers.size())) {
+        if (tokens.isEmpty() || !learningRegionIsValid(notation, record)) {
             learningNote(QStringLiteral("final descartada (a regiao nao existe mais): proposta=%1").arg(record.proposalId));
+            discarded.push_back(record.proposalId);
             continue;
         }
+        const std::vector<int> numbers = musicXmlMeasureNumbers(score);
         QString error;
         if (notation != exportedNotation) {
             if (!exportMusicXml(notation, musicXml, error)) {
@@ -1126,18 +1146,31 @@ void AtelierBridge::finalizeLearning()
         };
         callApi("POST", QStringLiteral("/v1/learning/final"),
                 jsonOf({ { "work_id", record.workId }, { "proposal_id", record.proposalId }, { "selection", selection } }),
-                [this, record](int status, const QJsonDocument& json) {
-            learningNote(QStringLiteral("final: status=%1 proposta=%2 %3").arg(status).arg(record.proposalId, status == 200 ? QString() : apiError(status, json)));
-            if (status == 0) {   // o cérebro não estava ligado: tenta de novo no próximo gatilho
+                [this, record, consume](int status, const QJsonDocument& json) {
+            learningNote(QStringLiteral("final%1: status=%2 proposta=%3 %4").arg(consume ? QString() : QStringLiteral(" provisoria"))
+                         .arg(status).arg(record.proposalId, status == 200 ? QString() : apiError(status, json)));
+            if (consume && status == 0) {   // o cérebro não estava ligado: tenta de novo no próximo gatilho
                 m_acceptedLearning.push_back(record);
             }
         });
+    }
+
+    if (!consume && !discarded.empty()) {
+        m_acceptedLearning.erase(std::remove_if(m_acceptedLearning.begin(), m_acceptedLearning.end(),
+                                                [&discarded](const LearningRecord& r) {
+            return std::find(discarded.begin(), discarded.end(), r.proposalId) != discarded.end();
+        }), m_acceptedLearning.end());
     }
 }
 
 void AtelierBridge::flushLearning()
 {
-    finalizeLearning();
+    // O painel foi escondido: pode ser só outra aba, e a pessoa ainda vai editar. Manda uma versão final provisória e
+    // mantém a proposta na lista (o pedido seguinte e o salvar é que fecham). Com o programa fechando, não mexe em nada.
+    if (QCoreApplication::closingDown()) {
+        return;
+    }
+    finalizeLearning(false);
 }
 
 void AtelierBridge::watchProject()
@@ -1934,8 +1967,10 @@ void AtelierBridge::autotestStep()
         return;
     }
     if (mode == QLatin1String("learning")) {
-        // Sugestão × versão final: envia, aceita, edita uma nota, envia de novo (a versão final da primeira vai ao
-        // cérebro), edita de novo com a segunda pendente (aceita sozinha) e fecha o painel (versão final da segunda).
+        // Sugestão × versão final: envia, aceita, esconde o painel (versão final provisória, igual à sugestão: não fecha
+        // a proposta), edita uma nota, envia de novo (a versão final da primeira vai ao cérebro e vale por cima da
+        // provisória), edita de novo com a segunda pendente (aceita sozinha) e salva ou fecha (versão final da segunda).
+        // Por fim, uma terceira proposta aceita e um compasso inserido antes da região: a versão final é descartada.
         // Use com um cérebro que devolve a seleção uma oitava acima (o pedido "learning" vale para os dois envios).
         // Com ATELIER_AUTOTEST_FORMATION (ids separados por vírgula, ex.: "violin,flute") o modo é Orquestrar com essa
         // formação (a guardada do compositor volta no fim): a proposta cria pautas e a região tem de seguir a ordem final.
@@ -1984,19 +2019,23 @@ void AtelierBridge::autotestStep()
             break;
         case 3:
             autotestLog(QStringLiteral("L2 apos aceitar:     ") + tracked() + autotestSnapshot());
-            editFirstNote();
+            flushLearning();   // o painel foi escondido (outra aba): não pode fechar a proposta
             break;
         case 4:
+            autotestLog(QStringLiteral("L2b painel escondido: ") + tracked() + autotestSnapshot());
+            editFirstNote();
+            break;
+        case 5:
             autotestLog(QStringLiteral("L3 apos editar nota: ") + tracked() + autotestSnapshot());
             autotestSelect(notation);
             sendSelection();   // manda a versão final da primeira e pede a segunda proposta
             break;
-        case 5:
+        case 6:
             autotestLog(QStringLiteral("L4 apos reenviar:    ") + tracked() + autotestSnapshot());
             autotestLog(QStringLiteral("  painel: ") + m_explanation.left(300).replace(QLatin1Char('\n'), QLatin1Char(' ')));
             editFirstNote();   // com a segunda pendente: aceita sozinha
             break;
-        case 6: {
+        case 7: {
             autotestLog(QStringLiteral("L5 aceita por edicao: ") + tracked() + autotestSnapshot());
             // Com ATELIER_AUTOTEST_SAVE (.mscz), é o salvar da obra que dispara a versão final; sem ele, o fechar do painel.
             const QString savePath = qEnvironmentVariable("ATELIER_AUTOTEST_SAVE");
@@ -2005,11 +2044,28 @@ void AtelierBridge::autotestStep()
                 const muse::Ret ret = project->save(muse::io::path_t(savePath), project::SaveMode::SaveAs, false);
                 autotestLog(QStringLiteral("  obra salva: ok=") + (ret.success() ? QStringLiteral("sim") : QStringLiteral("nao")));
             } else {
-                flushLearning();   // o que o painel faz ao fechar
+                finalizeLearning();   // o que o salvar faz
             }
         } break;
-        case 7:
-            autotestLog(QStringLiteral("L6 apos fechar painel: ") + tracked() + autotestSnapshot() + QStringLiteral(" ordem=[") + partOrderText(notation) + QStringLiteral("]"));
+        case 8:
+            autotestLog(QStringLiteral("L6 apos salvar:      ") + tracked() + autotestSnapshot() + QStringLiteral(" ordem=[") + partOrderText(notation) + QStringLiteral("]"));
+            autotestSelect(notation);
+            sendSelection();   // terceira proposta
+            break;
+        case 9:
+            autotestLog(QStringLiteral("L7 terceira proposta: ") + tracked() + autotestSnapshot());
+            acceptProposal();
+            break;
+        case 10:
+            autotestLog(QStringLiteral("L8 terceira aceita:  ") + tracked() + autotestSnapshot() + QStringLiteral(" compassos=") + QString::number(notation->elements()->msScore()->nmeasures()));
+            notation->interaction()->addBoxes(BoxType::Measure, 1, AddBoxesTarget::AtStartOfScore);   // compasso novo antes da região
+            break;
+        case 11:
+            autotestLog(QStringLiteral("L9 compasso inserido: ") + tracked() + autotestSnapshot() + QStringLiteral(" compassos=") + QString::number(notation->elements()->msScore()->nmeasures()));
+            finalizeLearning();   // a região mudou de lugar: a versão final tem de ser descartada
+            break;
+        case 12:
+            autotestLog(QStringLiteral("L10 apos tentar fechar: ") + tracked());
             if (!formationIds.isEmpty()) {
                 clearFormation();
                 QSettings().setValue(SETTINGS_FORMATION, storedFormation);
@@ -2312,7 +2368,7 @@ void AtelierBridge::autotestStep()
         acceptProposal();
         break;
     case 5:
-        autotestLog(QStringLiteral("4 apos aceitar:      ") + autotestSnapshot());
+        autotestLog(QStringLiteral("4 apos aceitar:      ") + autotestSnapshot() + QStringLiteral(" aceitasSemFinal=") + QString::number(m_acceptedLearning.size()));
         notation->interaction()->undo();
         break;
     case 6:
