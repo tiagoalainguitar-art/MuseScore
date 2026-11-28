@@ -19,6 +19,7 @@
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
+#include <QVariantMap>
 #include <qqmlintegration.h>
 
 #include "actions/iactionsdispatcher.h"
@@ -86,9 +87,19 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     Q_PROPERTY(QString backupsInfo READ backupsInfo NOTIFY backupsInfoChanged)
     Q_PROPERTY(QString restoredNote READ restoredNote NOTIFY restoredNoteChanged)
 
+    // ferramentas das abas Compor, Biblioteca, Voz e Reaper
+    Q_PROPERTY(bool toolBusy READ toolBusy NOTIFY toolBusyChanged)
+    Q_PROPERTY(QString toolLabel READ toolLabel NOTIFY toolBusyChanged)
+    Q_PROPERTY(int toolSeconds READ toolSeconds NOTIFY toolSecondsChanged)
+    Q_PROPERTY(QVariantMap marks READ marks NOTIFY marksChanged)
+    Q_PROPERTY(QVariantMap libraryJob READ libraryJob NOTIFY libraryJobChanged)
+    Q_PROPERTY(QString libraryFolder READ libraryFolder NOTIFY foldersChanged)
+    Q_PROPERTY(QString profile READ profile NOTIFY profileChanged)
+
     // só para o teste automático: ATELIER_AUTOTEST_ABA (aba aberta ao ligar) e ATELIER_AUTOTEST_LARGURA (painel mais estreito)
     Q_PROPERTY(int testTab READ testTab CONSTANT)
     Q_PROPERTY(int testWidth READ testWidth CONSTANT)
+    Q_PROPERTY(int testSection READ testSection CONSTANT)
 
     QML_ELEMENT
 
@@ -140,6 +151,14 @@ public:
     QString restoredNote() const { return m_restoredNote; }
     int testTab() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_ABA") ? qEnvironmentVariableIntValue("ATELIER_AUTOTEST_ABA") : -1; }
     int testWidth() const { return qEnvironmentVariableIntValue("ATELIER_AUTOTEST_LARGURA"); }
+    int testSection() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_SECAO") ? qEnvironmentVariableIntValue("ATELIER_AUTOTEST_SECAO") : -1; }
+    bool toolBusy() const { return m_toolBusy; }
+    QString toolLabel() const { return m_toolLabel; }
+    int toolSeconds() const { return m_toolSeconds; }
+    QVariantMap marks() const { return m_marks; }
+    QVariantMap libraryJob() const { return m_libraryJob; }
+    QString libraryFolder() const { return m_libraryFolder; }
+    QString profile() const { return m_profile; }
 
     Q_INVOKABLE void refreshHealth();
     Q_INVOKABLE void sendSelection();
@@ -181,7 +200,36 @@ public:
     Q_INVOKABLE void setCloudFolder(const QString& path);   // texto vazio tira a pasta
     Q_INVOKABLE void setIdeasFolder(const QString& path);
 
+    // ferramentas: um pedido ao cérebro com a seleção e o contexto da partitura (ver atelierbridge_ferramentas.cpp).
+    //  options: busy (mostra "processando" e deixa cancelar), label, timeout (ms), selection ("range", "all", "transition",
+    //  "none"), selectionField, musicxml (manda só a partitura inteira no campo "musicxml"), context, formation,
+    //  apply ("proposal": aplica em vermelho se a resposta trouxer "operations").
+    Q_INVOKABLE void callTool(const QString& key, const QString& verb, const QString& path, const QVariantMap& body,
+                              const QVariantMap& options = QVariantMap());
+    Q_INVOKABLE void cancelTool();
+    Q_INVOKABLE bool applyOption(const QVariantMap& proposal);   // aplica uma das opções que o cérebro devolveu
+    Q_INVOKABLE void markTransition(const QString& which);       // "a" ou "b": a seleção vira o fim de A ou o começo de B
+    Q_INVOKABLE void clearMarks();
+    Q_INVOKABLE QString selectionText() const;                   // "Compassos 3 a 6 · Violino, Viola" (vazio: nada selecionado)
+    Q_INVOKABLE QVariantMap targetPart() const;                  // a primeira pauta selecionada: token, name, instrument, staves
+    Q_INVOKABLE QString chooseFile(const QString& title, const QStringList& extensions);
+    Q_INVOKABLE void openFolder(const QString& path);
+    Q_INVOKABLE void chooseLibraryFolder();
+    Q_INVOKABLE void setLibraryFolder(const QString& path);
+    Q_INVOKABLE void startJob(const QString& path, const QVariantMap& body);   // indexar a biblioteca ou gerar guias, acompanhando o andamento
+    Q_INVOKABLE void setProfile(const QString& id);
+    Q_INVOKABLE QString workTitle() const;
+    Q_INVOKABLE QVariantList partList() const;                                   // as pautas da obra: token, name
+    Q_INVOKABLE void sendCommandToChat(const QString& text, const QString& mode);   // põe o pedido na caixa do chat e mostra a aba Chat
+    Q_INVOKABLE void selectMeasuresByNumber(int firstNumber, int lastNumber);    // seleciona os compassos (número impresso) em todas as pautas
+
 signals:
+    void toolBusyChanged();
+    void toolSecondsChanged();
+    void toolFinished(const QString& key, bool ok, const QVariant& data, const QString& message);
+    void marksChanged();
+    void libraryJobChanged();
+    void profileChanged();
     void connectedChanged();
     void commandChanged();
     void explanationChanged();
@@ -211,11 +259,14 @@ signals:
     void restoredNoteChanged();
     void ideaCreated();      // a ideia foi guardada (a tela pode limpar o campo)
     void ideaSentToChat();   // o painel pode mostrar a aba Chat
+    void tabRequested(int index);   // só para o teste automático: volta para uma aba depois de o roteiro terminar
 
 private:
     static constexpr int POLL_INTERVAL_MS = 5000;
     static constexpr int HEALTH_TIMEOUT_MS = 3000;
-    static constexpr int PROPOSAL_TIMEOUT_MS = 90000;
+    static constexpr int PROPOSAL_TIMEOUT_MS = 200000;   // pedido de proposta (a IA pode levar alguns minutos)
+    static constexpr int TOOL_TIMEOUT_MS = 200000;       // ações longas das abas (ponte, contraponto, foto, guia...)
+    static constexpr int MAX_INSERTED_MEASURES = 16;     // insert_measures: no máximo isto por proposta
     static constexpr int API_TIMEOUT_MS = 10000;
     static constexpr int MAX_INSTRUMENT_COUNT = 8;
     static constexpr size_t MAX_TRACKED_PROPOSALS = 20;   // aceitas sem versão final que a ponte acompanha
@@ -230,6 +281,21 @@ private:
     bool exportMusicXml(const notation::INotationPtr& notation, QString& musicXml, QString& error) const;
     QJsonObject buildRequest(const notation::INotationPtr& notation, QString& error) const;
     void onProposalFinished(QNetworkReply* reply);
+    bool presentProposal(const notation::INotationPtr& notation, const QJsonObject& proposal);   // aplica em vermelho e mostra o texto
+
+    // seleção e contexto que vão ao cérebro
+    struct SelectionInfo {
+        int firstIdx = -1;               // posições (0 = primeiro compasso) do primeiro e do último compasso
+        int lastIdx = -1;
+        QJsonArray tokens;               // fichas "pN" das pautas selecionadas
+        QString timeSignature;           // fórmula de compasso do primeiro compasso
+        QStringList partNames;
+        int measureCount = 0;
+    };
+    bool readSelection(const notation::INotationPtr& notation, bool allIfNone, SelectionInfo& info, QString& error) const;
+    QJsonObject selectionJson(const notation::INotationPtr& notation, const SelectionInfo& info, QString& error) const;
+    QJsonObject contextJson(const notation::INotationPtr& notation, const SelectionInfo* info, bool withFormation) const;
+    QJsonArray formationJson() const;
 
     // aplicação da proposta
     bool applyProposal(const notation::INotationPtr& notation, const QJsonObject& proposal, QString& error);
@@ -239,6 +305,7 @@ private:
     void nameStaff(const notation::INotationPtr& notation, mu::engraving::Part* part, const QString& staffName);
     bool replaceRegion(const notation::INotationPtr& notation, mu::engraving::Part* part, int firstIdx, int lastIdx,
                        const QByteArray& musicXml, QString& error);
+    bool insertMeasures(const notation::INotationPtr& notation, const QJsonObject& op, QString& error);
     void removeProposalColor(const notation::INotationPtr& notation);
 
     // aprendizado: o que a proposta escreveu e o compositor aceitou, para exportar a mesma região depois
@@ -267,8 +334,18 @@ private:
     QString restoreDirectory() const;
     void onBackupFinished();
 
+    // ferramentas
+    void finishTool(const QString& key, bool ok, const QVariant& data, const QString& message);
+    void onToolReply(QNetworkReply* reply, const QString& key, const QString& applyMode, bool busy, int timeoutMs,
+                     const notation::INotationWeakPtr& notation);
+    void setToolBusy(bool busy, const QString& label = QString());
+    void pollLibraryJob();
+    void setLibraryJob(const QVariantMap& job);
+    QJsonObject transitionSelection(const notation::INotationPtr& notation, QString& error) const;
+
     // teste automático (só com a variável de ambiente ATELIER_AUTOTEST; ver fork/LEIA-ME.md)
     void startAutotest();
+    void autotestFerramentasStep(const notation::INotationPtr& notation);
     void autotestBackupStep(const notation::INotationPtr& notation);
     void autotestAbasStep(const notation::INotationPtr& notation);
     void autotestSemIdStep(const notation::INotationPtr& notation);
@@ -364,9 +441,30 @@ private:
     QString m_formationNotice;
     QString m_monthSpend;
 
+    // ferramentas
+    QPointer<QNetworkReply> m_toolReply;     // a ação longa em andamento (só uma por vez)
+    bool m_toolBusy = false;
+    bool m_toolCancelled = false;
+    QString m_toolLabel;
+    int m_toolSeconds = 0;
+    QTimer m_toolTimer;
+    QVariantMap m_marks;                     // {a: {start, end, text}, b: {...}} (posições) e measureCount
+    int m_toolMeasureCount = 0;              // compassos da partitura quando o último pedido com seleção saiu
+    QVariantMap m_libraryJob;
+    QTimer m_jobTimer;
+    bool m_jobWatching = false;
+    QString m_libraryFolder;
+    QString m_profile;
+
     // teste automático
     QTimer m_autotestTimer;
     int m_autotestStep = 0;
     int m_autotestWaitTicks = 0;
+    bool m_autotestToolDone = false;         // modos das ferramentas: a última chamada terminou
+    bool m_autotestToolOk = false;
+    QString m_autotestToolKey;
+    QString m_autotestToolMessage;
+    QVariant m_autotestToolData;
+    QVariantMap m_autotestMemo;              // o que um passo guarda para os seguintes
 };
 }

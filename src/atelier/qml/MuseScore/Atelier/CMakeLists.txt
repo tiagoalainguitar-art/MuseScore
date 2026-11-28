@@ -10,6 +10,9 @@ qt_add_qml_module(atelier_qml
     SOURCES
         atelierbridge.cpp
         atelierbridge.h
+        atelierbridge_ferramentas.cpp
+        atelierbridge_testes.cpp
+        atelierutil.h
     QML_FILES
         AtelierPanel.qml
         ChatView.qml
@@ -18,6 +21,13 @@ qt_add_qml_module(atelier_qml
         IdeasView.qml
         BackupsView.qml
         NoticeStrip.qml
+        SubTabs.qml
+        Lbl.qml
+        Btn.qml
+        TextBox.qml
+        Stepper.qml
+        OptionsList.qml
+        ComporView.qml
     IMPORTS
         TARGET muse_ui_qml
         TARGET muse_uicomponents_qml

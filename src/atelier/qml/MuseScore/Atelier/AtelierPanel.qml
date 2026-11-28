@@ -44,6 +44,10 @@ Item {
         function onIdeaSentToChat() {
             tabBar.currentIndex = 0
         }
+
+        function onTabRequested(index) {
+            tabBar.currentIndex = index
+        }
     }
 
     NavigationPanel {
@@ -120,60 +124,42 @@ Item {
             Layout.fillWidth: true
         }
 
-        StyledTabBar {
+        // Nove abas não cabem numa linha só nos 300 px do painel: os botões quebram de linha. `currentIndex` é a posição da
+        // aba no StackLayout (as cinco primeiras mantêm o número de antes: Chat, Formação, Caderno, Ideias e Backups).
+        Flow {
             id: tabBar
 
+            property int currentIndex: 0
+
             Layout.fillWidth: true
-            spacing: 0
+            spacing: 4
 
-            StyledTabButton {
-                text: qsTrc("atelier", "Chat")
-                fillWidth: true
-                font: isCurrent ? ui.theme.bodyBoldFont : ui.theme.bodyFont   // cinco abas cabem nos 300 px do painel
+            Repeater {
+                model: [
+                    { "label": qsTrc("atelier", "Chat"), "stack": 0 },
+                    { "label": qsTrc("atelier", "Compor"), "stack": 5 },
+                    { "label": qsTrc("atelier", "Formação"), "stack": 1 },
+                    { "label": qsTrc("atelier", "Caderno"), "stack": 2 },
+                    { "label": qsTrc("atelier", "Ideias"), "stack": 3 },
+                    { "label": qsTrc("atelier", "Backups"), "stack": 4 }
+                ]
 
-                navigation.panel: navPanel
-                navigation.row: 0
-                navigation.column: 0
-            }
+                delegate: FlatButton {
+                    id: tabButton
 
-            StyledTabButton {
-                text: qsTrc("atelier", "Formação")
-                fillWidth: true
-                font: isCurrent ? ui.theme.bodyBoldFont : ui.theme.bodyFont   // cinco abas cabem nos 300 px do painel
+                    required property var modelData
+                    required property int index
 
-                navigation.panel: navPanel
-                navigation.row: 0
-                navigation.column: 1
-            }
+                    text: tabButton.modelData.label
+                    accentButton: tabBar.currentIndex === tabButton.modelData.stack
+                    minWidth: 0
 
-            StyledTabButton {
-                text: qsTrc("atelier", "Caderno")
-                fillWidth: true
-                font: isCurrent ? ui.theme.bodyBoldFont : ui.theme.bodyFont   // cinco abas cabem nos 300 px do painel
+                    navigation.panel: navPanel
+                    navigation.row: 0
+                    navigation.column: tabButton.index
 
-                navigation.panel: navPanel
-                navigation.row: 0
-                navigation.column: 2
-            }
-
-            StyledTabButton {
-                text: qsTrc("atelier", "Ideias")
-                fillWidth: true
-                font: isCurrent ? ui.theme.bodyBoldFont : ui.theme.bodyFont   // cinco abas cabem nos 300 px do painel
-
-                navigation.panel: navPanel
-                navigation.row: 0
-                navigation.column: 3
-            }
-
-            StyledTabButton {
-                text: qsTrc("atelier", "Backups")
-                fillWidth: true
-                font: isCurrent ? ui.theme.bodyBoldFont : ui.theme.bodyFont   // cinco abas cabem nos 300 px do painel
-
-                navigation.panel: navPanel
-                navigation.row: 0
-                navigation.column: 4
+                    onClicked: tabBar.currentIndex = tabButton.modelData.stack
+                }
             }
         }
 
@@ -212,10 +198,70 @@ Item {
                 navigationPanel: navPanel
                 navigationRowStart: 5000
             }
+
+            ComporView {
+                bridge: atelierBridge
+                navigationPanel: navPanel
+                navigationRowStart: 100
+            }
         }
 
         SeparatorLine {
             Layout.fillWidth: true
+        }
+
+        // O que o Atelier está fazendo (uma ação longa de qualquer aba): o tempo passa e dá para parar de esperar
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            visible: atelierBridge.toolBusy
+
+            StyledTextLabel {
+                Layout.fillWidth: true
+
+                text: qsTrc("atelier", "Processando… %1 s
+%2").arg(atelierBridge.toolSeconds).arg(atelierBridge.toolLabel)
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.WordWrap
+                maximumLineCount: 4
+            }
+
+            FlatButton {
+                text: qsTrc("atelier", "Cancelar")
+                minWidth: 0
+
+                navigation.panel: navPanel
+                navigation.row: 9999
+                navigation.column: 0
+
+                onClicked: atelierBridge.cancelTool()
+            }
+        }
+
+        // A explicação da proposta que está em vermelho (no Chat ela já aparece ali)
+        StyledFlickable {
+            id: proposalFlickable
+
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(contentHeight, 90)
+
+            visible: tabBar.currentIndex !== 0 && atelierBridge.explanation !== ""
+
+            contentWidth: width
+            contentHeight: proposalLabel.implicitHeight
+
+            StyledTextLabel {
+                id: proposalLabel
+
+                width: proposalFlickable.width
+
+                text: atelierBridge.explanation
+                horizontalAlignment: Text.AlignLeft
+                verticalAlignment: Text.AlignTop
+                wrapMode: Text.WordWrap
+                maximumLineCount: -1
+            }
         }
 
         // Aceitar e Rejeitar valem para a proposta pendente e ficam visíveis em todas as abas

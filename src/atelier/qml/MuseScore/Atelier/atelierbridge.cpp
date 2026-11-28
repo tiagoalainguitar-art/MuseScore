@@ -4,6 +4,7 @@
  * Atelier: assistente de composição orquestral dentro do MuseScore.
  */
 #include "atelierbridge.h"
+#include "atelierutil.h"
 
 #include <algorithm>
 #include <limits>
@@ -54,145 +55,7 @@ using namespace mu::atelier;
 using namespace mu::engraving;
 using namespace mu::notation;
 
-namespace {
-//! A cor das notas de uma proposta ainda não aceita.
-const muse::draw::Color PROPOSAL_COLOR(0xC0, 0x39, 0x2B);
-
-const QString SELECT_MESSAGE = QObject::tr("Selecione pelo menos um compasso com notas.");
-
-const QString MANUAL_BACKUP_REASON = QStringLiteral("a pedido do compositor");   // o motivo do botão "Fazer backup agora"
-const QString MODE_ORCHESTRATE = QStringLiteral("orquestrar");
-const QString MODE_EDIT = QStringLiteral("editar");
-
-//! A ordem de pautas "Orquestra" do MuseScore (share/instruments/orders.xml) e a família dos pianos.
-const muse::String ORCHESTRAL_ORDER_ID = u"orchestra";
-const muse::String KEYBOARDS_FAMILY_ID = u"keyboards";
-const char* const SETTINGS_FORMATION = "atelier/formation";
-
-QString encoded(const QString& text)
-{
-    return QString::fromLatin1(QUrl::toPercentEncoding(text));
-}
-
-QJsonDocument jsonOf(const QJsonObject& object)
-{
-    return QJsonDocument(object);
-}
-
-//! O número que o exportador de MusicXML dá a cada compasso (a mesma conta que ele faz).
-//! 0 = compasso de anacruse, -1 = outro compasso irregular.
-std::vector<int> musicXmlMeasureNumbers(const Score* score)
-{
-    std::vector<int> numbers;
-    int measureNo = 1;
-    int irregularNo = 1;
-    for (const Measure* m = score->firstMeasure(); m; m = m->nextMeasure()) {
-        measureNo += m->noOffset();
-        if ((irregularNo + measureNo) == 2 && m->irregular()) {
-            numbers.push_back(0);
-        } else if (m->irregular()) {
-            numbers.push_back(-1);
-            ++irregularNo;
-        } else {
-            numbers.push_back(measureNo++);
-        }
-    }
-    return numbers;
-}
-
-int indexOfNumber(const std::vector<int>& numbers, int number)
-{
-    for (size_t i = 0; i < numbers.size(); ++i) {
-        if (numbers[i] == number) {
-            return static_cast<int>(i);
-        }
-    }
-    return -1;
-}
-
-//! O número do compasso para mostrar: o do MusicXML, ou a posição + 1 (anacruse e compassos irregulares não têm número).
-int informativeMeasureNumber(const std::vector<int>& numbers, int index)
-{
-    return numbers[index] > 0 ? numbers[index] : index + 1;
-}
-
-std::vector<Note*> notesOf(Segment* segment, track_idx_t firstTrack, track_idx_t lastTrackExclusive)
-{
-    std::vector<Note*> notes;
-    for (track_idx_t track = firstTrack; track < lastTrackExclusive; ++track) {
-        EngravingItem* e = segment->element(track);
-        if (e && e->isChord()) {
-            for (Note* n : toChord(e)->notes()) {
-                notes.push_back(n);
-            }
-        }
-    }
-    return notes;
-}
-
-//! Os ids dos instrumentos das pautas, de cima para baixo (só para o teste automático).
-QString partOrderText(const INotationPtr& notation)
-{
-    QStringList ids;
-    for (const Part* part : notation->elements()->msScore()->parts()) {
-        ids.append(part->instrument()->id().toQString());
-    }
-    return ids.join(QStringLiteral(", "));
-}
-
-//! Quantas notas tem cada pauta (id do instrumento=notas), só para o teste automático.
-QString partNoteCountsText(const INotationPtr& notation)
-{
-    Score* score = notation->elements()->msScore();
-    QStringList counts;
-    for (const Part* part : score->parts()) {
-        int notes = 0;
-        for (Segment* s = score->firstSegment(SegmentType::ChordRest); s; s = s->next1(SegmentType::ChordRest)) {
-            notes += static_cast<int>(notesOf(s, staff2track(part->staves().front()->idx()),
-                                              staff2track(part->staves().back()->idx() + 1)).size());
-        }
-        counts.append(part->instrument()->id().toQString() + QLatin1Char('=') + QString::number(notes));
-    }
-    return counts.join(QStringLiteral(", "));
-}
-
-//! Nome longo e abreviado de cada pauta (só para o teste automático).
-QString partNamesText(const INotationPtr& notation)
-{
-    QStringList names;
-    for (const Part* part : notation->elements()->msScore()->parts()) {
-        names.append(part->instrument()->id().toQString() + QStringLiteral("{") + part->instrument()->nameAsPlainText().toQString()
-                     + QStringLiteral("|") + part->instrument()->abbreviatureAsPlainText().toQString() + QStringLiteral("}"));
-    }
-    return names.join(QStringLiteral(", "));
-}
-
-//! Por pauta: vozes com notas e o maior acorde (só para o teste automático).
-QString partShapeText(const INotationPtr& notation)
-{
-    Score* score = notation->elements()->msScore();
-    QStringList shapes;
-    for (const Part* part : score->parts()) {
-        int voices = 0;
-        size_t biggestChord = 0;
-        for (track_idx_t track = staff2track(part->staves().front()->idx());
-             track < staff2track(part->staves().back()->idx() + 1); ++track) {
-            bool used = false;
-            for (Segment* s = score->firstSegment(SegmentType::ChordRest); s; s = s->next1(SegmentType::ChordRest)) {
-                EngravingItem* e = s->element(track);
-                if (e && e->isChord()) {
-                    used = true;
-                    biggestChord = std::max(biggestChord, toChord(e)->notes().size());
-                }
-            }
-            voices += used ? 1 : 0;
-        }
-        shapes.append(part->instrument()->id().toQString() + QStringLiteral("(vozes=") + QString::number(voices)
-                      + QStringLiteral(",maiorAcorde=") + QString::number(biggestChord) + QStringLiteral(")"));
-    }
-    return shapes.join(QStringLiteral(", "));
-}
-}
+using namespace mu::atelier::util;
 
 AtelierBridge::AtelierBridge(QObject* parent)
     : QObject(parent), muse::Contextable(muse::iocCtxForQmlObject(this))
@@ -207,6 +70,13 @@ AtelierBridge::AtelierBridge(QObject* parent)
     m_pollTimer.start();
 
     QTimer::singleShot(0, this, &AtelierBridge::refreshHealth);
+
+    // Ferramentas das outras abas: o relógio do "processando" e o acompanhamento das tarefas em segundo plano.
+    connect(&m_toolTimer, &QTimer::timeout, this, [this]() {
+        ++m_toolSeconds;
+        emit toolSecondsChanged();
+    });
+    connect(&m_jobTimer, &QTimer::timeout, this, &AtelierBridge::pollLibraryJob);
 
     loadStoredFormation();
     // currentMasterNotationChanged() e currentProjectChanged() são a mesma notificação: uma assinatura só.
@@ -379,106 +249,22 @@ bool AtelierBridge::exportMusicXml(const INotationPtr& notation, QString& musicX
 
 QJsonObject AtelierBridge::buildRequest(const INotationPtr& notation, QString& error) const
 {
-    Score* score = notation->elements()->msScore();
-    INotationSelectionPtr selection = notation->interaction()->selection();
-    if (!score || !selection || !selection->isRange()) {
-        error = SELECT_MESSAGE;
+    SelectionInfo info;
+    if (!readSelection(notation, false, info, error)) {
         return {};
     }
-
-    INotationSelectionRangePtr range = selection->range();
-    const INotationSelectionRange::MeasureRange measures = range ? range->measureRange() : INotationSelectionRange::MeasureRange();
-    if (!measures.startMeasure || !measures.endMeasure) {
-        error = SELECT_MESSAGE;
-        return {};
-    }
-
-    // Número de cada compasso, do jeito que o MusicXML numera.
-    const std::vector<int> numbers = musicXmlMeasureNumbers(score);
-    int firstIdx = -1;
-    int lastIdx = -1;
-    int idx = 0;
-    for (const Measure* m = score->firstMeasure(); m; m = m->nextMeasure(), ++idx) {
-        if (m == measures.startMeasure) {
-            firstIdx = idx;
-        }
-        if (m == measures.endMeasure) {
-            lastIdx = idx;
-        }
-    }
-    if (firstIdx < 0 || lastIdx < 0) {
-        error = SELECT_MESSAGE;
-        return {};
-    }
-    // Compasso de anacruse (número 0) ou irregular (sem número): a posição é que vale; o número é só informativo.
-    const auto informativeNumber = [&numbers](int index) { return informativeMeasureNumber(numbers, index); };
-
-    // Fichas ("p0", "p1"...) das pautas: a posição da pauta na obra.
-    const std::vector<Part*>& parts = score->parts();
-    QJsonArray selectedTokens;
-    for (const Part* selected : range->selectedParts()) {
-        for (size_t i = 0; i < parts.size(); ++i) {
-            const QString token = QStringLiteral("p%1").arg(i);
-            // Um piano tem duas pautas: a mesma parte pode aparecer duas vezes na seleção.
-            if (parts[i] == selected && !selectedTokens.contains(token)) {
-                selectedTokens.append(token);
-            }
-        }
-    }
-
-    QJsonArray instruments;
-    QJsonArray tokens;
-    for (size_t i = 0; i < parts.size(); ++i) {
-        const Part* part = parts[i];
-        QString sound = part->instrument()->musicXmlId().toQString();
-        instruments.append(sound.isEmpty() ? part->partName().toQString() : sound);
-        tokens.append(QStringLiteral("p%1").arg(i));
-    }
-
     // A obra inteira é exportada pelo exportador do próprio MuseScore; o cérebro recorta a seleção.
-    QString musicXml;
-    if (!exportMusicXml(notation, musicXml, error)) {
+    const QJsonObject selection = selectionJson(notation, info, error);
+    if (selection.isEmpty()) {
         return {};
     }
-
-    const Fraction ts = measures.startMeasure->timesig();
-
-    QJsonObject selectionJson;
-    selectionJson["musicxml"] = musicXml;
-    selectionJson["start_measure"] = informativeNumber(firstIdx);
-    selectionJson["end_measure"] = informativeNumber(lastIdx);
-    selectionJson["start_index"] = firstIdx;
-    selectionJson["end_index"] = lastIdx;
-    selectionJson["parts"] = selectedTokens;
-    selectionJson["whole_score"] = true;
-
-    QJsonObject contextJson;
-    contextJson["title"] = notation->workTitle();
-    contextJson["instruments"] = instruments;
-    contextJson["parts"] = tokens;
-    contextJson["key"] = QString();
-    contextJson["time_signature"] = QStringLiteral("%1/%2").arg(ts.numerator()).arg(ts.denominator());
-
-    contextJson["work_id"] = m_workId;
-    // A formação escolhida só vale ao orquestrar; vazia, valem as pautas que já existem.
-    QJsonArray formationJson;
-    if (m_mode == MODE_ORCHESTRATE) {
-        for (const QVariant& item : formation()) {
-            const QVariantMap map = item.toMap();
-            QJsonObject entry { { "instrument", map.value("instrument").toString() }, { "count", map.value("count").toInt() } };
-            if (map.value("per_staff").toInt() > 0) {
-                entry["per_staff"] = map.value("per_staff").toInt();
-            }
-            formationJson.append(entry);
-        }
-    }
-    contextJson["formation"] = formationJson;
 
     QJsonObject body;
     body["command"] = m_command.trimmed();
     body["mode"] = m_mode;   // sem "funcao": o cérebro escolhe a certa para cada modo
-    body["selection"] = selectionJson;
-    body["context"] = contextJson;
+    body["selection"] = selection;
+    // A formação escolhida só vale ao orquestrar; vazia, valem as pautas que já existem.
+    body["context"] = contextJson(notation, &info, m_mode == MODE_ORCHESTRATE);
     return body;
 }
 
@@ -575,24 +361,31 @@ void AtelierBridge::onProposalFinished(QNetworkReply* reply)
         return;
     }
 
+    presentProposal(m_proposalNotation.lock(), json);
+}
+
+//! Aplica a proposta que o cérebro devolveu (em vermelho, numa única ação de desfazer) e mostra no painel a explicação,
+//! as referências e os avisos. Vale para o pedido do chat e para as ferramentas das outras abas.
+bool AtelierBridge::presentProposal(const INotationPtr& currentTarget, const QJsonObject& json)
+{
+    INotationPtr notation = currentTarget;
     // O cérebro já guardou o pedido e a explicação no caderno da obra: só precisa reler.
     m_lastProposalId = json.value(QStringLiteral("proposal_id")).toString();
     m_lastExplanation = json.value(QStringLiteral("explanation")).toString().trimmed();
     noteNotebookWrite();
     reloadNotebook();
 
-    INotationPtr notation = m_proposalNotation.lock();
     if (!notation || notation != globalContext()->currentNotation()) {
         m_proposalNotation.reset();
         setExplanation(tr("Você trocou de partitura enquanto o cérebro respondia. Envie de novo."));
-        return;
+        return false;
     }
 
     QString error;
     if (!applyProposal(notation, json, error)) {
         m_proposalNotation.reset();
         setExplanation(tr("Não consegui aplicar a proposta na partitura: %1").arg(error));
-        return;
+        return false;
     }
     // Tira a seleção para o vermelho da proposta aparecer (notas selecionadas ficam azuis).
     notation->interaction()->clearSelection();
@@ -620,6 +413,7 @@ void AtelierBridge::onProposalFinished(QNetworkReply* reply)
         }
     }
     setExplanation(text.isEmpty() ? tr("Proposta aplicada em vermelho.") : text);
+    return true;
 }
 
 // ------------------------------------------------------------------ aplicar a proposta
@@ -704,6 +498,13 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
             }
             learning.firstIdx = std::min(learning.firstIdx, firstIdx);
             learning.lastIdx = std::max(learning.lastIdx, lastIdx);
+        } else if (kind == QLatin1String("insert_measures")) {
+            // Compassos novos para a ponte de uma transição. Roda antes dos replace_region, que já usam as posições
+            // contadas depois da inserção.
+            if (!insertMeasures(notation, op, error)) {
+                ok = false;
+                break;
+            }
         } else {
             error = tr("A proposta tem uma operação desconhecida (%1).").arg(kind);
             ok = false;
@@ -923,6 +724,74 @@ bool AtelierBridge::replaceRegion(const INotationPtr& notation, Part* part, int 
             for (Note* note : notesOf(s, firstTrack, lastTrack)) {
                 note->undoChangeProperty(Pid::COLOR, PropertyValue(PROPOSAL_COLOR));
             }
+        }
+    }
+
+    undo->commitChanges();
+    return true;
+}
+
+//! Operação "insert_measures": cria `count` compassos vazios depois do compasso `after_index` (ou `after_measure`), na
+//! fórmula `time_signature`, sem mexer na armadura, na clave e na fórmula do compasso que vinha depois. Tudo numa única
+//! ação de desfazer (a mesma da proposta): Rejeitar e Ctrl+Z tiram os compassos novos junto com o resto.
+bool AtelierBridge::insertMeasures(const INotationPtr& notation, const QJsonObject& op, QString& error)
+{
+    Score* score = notation->elements()->msScore();
+    INotationUndoStackPtr undo = notation->undoStack();
+
+    const int count = op.value(QStringLiteral("count")).toInt();
+    if (count < 1 || count > MAX_INSERTED_MEASURES) {
+        error = tr("A proposta pediu %1 compassos novos; o certo é de 1 a %2.").arg(count).arg(MAX_INSERTED_MEASURES);
+        return false;
+    }
+
+    const QStringList signature = op.value(QStringLiteral("time_signature")).toString().split(QLatin1Char('/'));
+    const int numerator = signature.size() == 2 ? signature.at(0).trimmed().toInt() : 0;
+    const int denominator = signature.size() == 2 ? signature.at(1).trimmed().toInt() : 0;
+    if (numerator < 1 || denominator < 1) {
+        error = tr("A proposta não disse a fórmula de compasso dos compassos novos.");
+        return false;
+    }
+    const Fraction wanted(numerator, denominator);
+
+    int afterIdx = -1;
+    if (op.value(QStringLiteral("after_index")).isDouble()) {
+        afterIdx = op.value(QStringLiteral("after_index")).toInt();
+    } else {
+        afterIdx = indexOfNumber(musicXmlMeasureNumbers(score), op.value(QStringLiteral("after_measure")).toInt());
+    }
+    if (afterIdx < 0 || afterIdx >= static_cast<int>(score->nmeasures())) {
+        error = tr("Não achei o compasso depois do qual entram os compassos novos.");
+        return false;
+    }
+
+    // Os compassos novos entram antes do que vinha depois (nulo: no fim da obra).
+    MeasureBase* before = score->crMeasure(afterIdx + 1);
+
+    undo->prepareChanges(muse::TranslatableString("undoableAction", "Atelier proposal"));
+
+    // moveSignaturesClef = false: o padrão (true) levaria a armadura, a fórmula e a clave do compasso seguinte para os
+    // compassos novos, e a ponte nasceria com a tonalidade de B.
+    Score::InsertMeasureOptions options;
+    options.createEmptyMeasures = false;
+    options.moveSignaturesClef = false;
+    options.needDeselectAll = false;
+    options.cloneBoxToAllParts = true;
+
+    for (int i = 0; i < count; ++i) {
+        if (!score->insertMeasure(ElementType::MEASURE, before, options)) {
+            undo->rollbackChanges();
+            error = tr("Não consegui inserir os compassos novos (talvez haja um compasso de repetição ali).");
+            return false;
+        }
+    }
+
+    for (int i = 0; i < count; ++i) {
+        const Measure* inserted = score->crMeasure(afterIdx + 1 + i);
+        if (!inserted || inserted->timesig() != wanted) {
+            undo->rollbackChanges();
+            error = tr("Os compassos novos não ficaram em %1/%2; a proposta foi desfeita.").arg(numerator).arg(denominator);
+            return false;
         }
     }
 
@@ -1329,9 +1198,11 @@ void AtelierBridge::loadConfig()
         }
         const QString ideas = json.object().value(QStringLiteral("pasta_ideias")).toString();
         const QString cloud = json.object().value(QStringLiteral("pasta_nuvem")).toString();
-        if (ideas != m_ideasFolder || cloud != m_cloudFolder) {
+        const QString library = json.object().value(QStringLiteral("pasta_biblioteca")).toString();
+        if (ideas != m_ideasFolder || cloud != m_cloudFolder || library != m_libraryFolder) {
             m_ideasFolder = ideas;
             m_cloudFolder = cloud;
+            m_libraryFolder = library;
             emit foldersChanged();
             refreshIdeas();
         }
@@ -1732,6 +1603,11 @@ void AtelierBridge::reloadNotebook()
         setNotebookNotice(QString());
 
         const QJsonObject notebook = json.object();
+        const QString profile = notebook.value(QStringLiteral("profile")).toString();
+        if (profile != m_profile) {
+            m_profile = profile;
+            emit profileChanged();
+        }
         m_messages.clear();
         bool lastFound = m_lastProposalId.isEmpty();
         for (const QJsonValue& value : notebook.value(QStringLiteral("messages")).toArray()) {
@@ -2768,6 +2644,11 @@ void AtelierBridge::autotestStep()
     }
     if (mode == QLatin1String("semid") || mode == QLatin1String("semidverify")) {
         autotestSemIdStep(notation);
+        return;
+    }
+    if (mode == QLatin1String("inserir") || mode == QLatin1String("compor") || mode == QLatin1String("biblioteca")
+        || mode == QLatin1String("voz") || mode == QLatin1String("reaper") || mode == QLatin1String("ferramentas")) {
+        autotestFerramentasStep(notation);
         return;
     }
     if (mode == QLatin1String("learning")) {
