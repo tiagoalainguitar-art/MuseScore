@@ -21,6 +21,7 @@ Item {
     property int navigationRowStart: 4000
 
     property int section: 0
+    readonly property var sectionNames: [qsTrc("atelier", "Exportar"), qsTrc("atelier", "Cinema"), qsTrc("atelier", "Big band")]
     property string notice: ""
     property string info: ""
 
@@ -84,8 +85,8 @@ Item {
 
     function bigbandBody() {
         const body = {}
-        if (root.swing !== "") {
-            body.swing = parseFloat(root.swing)
+        if (root.toNumber(root.swing) !== null) {
+            body.swing = root.toNumber(root.swing)
         }
         if (root.drumMap !== "") {
             body.mapa_bateria = root.drumMap
@@ -181,10 +182,24 @@ Item {
         root.saveScene(points)
     }
 
+    // Um número escrito com vírgula ou ponto ("2,5"); vazio ou inválido = não informado (null)
+    function toNumber(text) {
+        const value = parseFloat(String(text).trim().replace(",", "."))
+        return isNaN(value) ? null : value
+    }
+
     function suggestTempo() {
+        const limits = { "compasso": "4/4" }
+        const low = root.toNumber(root.minTempo)
+        const high = root.toNumber(root.maxTempo)
+        if (low !== null) {
+            limits.bpm_min = low
+        }
+        if (high !== null) {
+            limits.bpm_max = high
+        }
         root.suggestions = []
-        root.call("tempoMap", "POST", "/v1/cinema/andamento",
-                  { "work": root.bridge.workId, "limites": { "bpm_min": parseFloat(root.minTempo), "bpm_max": parseFloat(root.maxTempo), "compasso": "4/4" } },
+        root.call("tempoMap", "POST", "/v1/cinema/andamento", { "work": root.bridge.workId, "limites": limits },
                   { "busy": true, "label": qsTrc("atelier", "Procurando o andamento"), "timeout": 60000 })
     }
 
@@ -217,7 +232,7 @@ Item {
         const values = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60]
         const list = []
         for (let i = 0; i < values.length; ++i) {
-            list.push({ "text": String(values[i]).replace(".", ",") + qsTrc("atelier", " quadros"), "value": values[i] })
+            list.push({ "text": String(values[i]).replace(".", ",") + qsTrc("atelier", " quadros por segundo"), "value": values[i] })
         }
         return list
     }
@@ -298,14 +313,6 @@ Item {
 
             width: flick.width - 12
             spacing: 8
-
-            SubTabs {
-                model: [qsTrc("atelier", "Exportar"), qsTrc("atelier", "Cinema"), qsTrc("atelier", "Big band")]
-                currentIndex: root.section
-                navigationPanel: root.navigationPanel
-                navigationRow: root.navigationRowStart
-                onCurrentIndexChanged: root.section = currentIndex
-            }
 
             NoticeStrip {
                 text: root.notice
@@ -401,7 +408,7 @@ Item {
 
                     text: qsTrc("atelier", "Exportar para o Reaper")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 4
                     onClicked: root.exportReaper()
@@ -445,7 +452,7 @@ Item {
                 CheckBox {
                     Layout.fillWidth: true
 
-                    text: qsTrc("atelier", "Tempo com drop frame (29,97 e 59,94)")
+                    text: qsTrc("atelier", "Contagem com quadros descartados (drop frame): só para vídeo de 29,97 ou 59,94 quadros; na dúvida, deixe desligado")
                     checked: root.dropFrame
                     navigation.panel: root.navigationPanel
                     navigation.row: root.navigationRowStart + 11
@@ -453,7 +460,7 @@ Item {
                 }
 
                 TextBox {
-                    hint: qsTrc("atelier", "Onde a música começa no vídeo (00:00:00:00)")
+                    hint: qsTrc("atelier", "Onde a música começa no vídeo (hh:mm:ss:qq)")
                     view: root
                     nav: 12
                     value: root.startTime
@@ -573,7 +580,7 @@ Item {
                 }
 
                 TextBox {
-                    hint: qsTrc("atelier", "Tempo no vídeo (00:00:12:00)")
+                    hint: qsTrc("atelier", "Tempo do vídeo (hh:mm:ss:qq), ex.: 00:00:12:00")
                     view: root
                     nav: 200
                     value: root.pointTime
@@ -605,7 +612,7 @@ Item {
                 }
 
                 TextBox {
-                    hint: qsTrc("atelier", "Até quando (opcional, para uma região)")
+                    hint: qsTrc("atelier", "Até quando, em hh:mm:ss:qq (opcional)")
                     view: root
                     nav: 203
                     value: root.pointEnd
@@ -671,7 +678,7 @@ Item {
                     Layout.fillWidth: true
 
                     text: qsTrc("atelier", "Sugerir o andamento")
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy && root.scene !== null && root.scene.pontos.length > 0
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy && root.scene !== null && root.scene.pontos.length > 0
                     view: root
                     nav: 212
                     onClicked: root.suggestTempo()
@@ -752,7 +759,7 @@ Item {
 
                     text: qsTrc("atelier", "Exportar com os marcadores")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy && root.bridge.workId !== ""
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy && root.bridge.workId !== ""
                     view: root
                     nav: 232
                     onClicked: root.exportCinema()
@@ -813,7 +820,7 @@ Item {
                 }
 
                 Lbl {
-                    text: root.drumMap !== "" ? root.drumMap : qsTrc("atelier", "General MIDI (as notas como estão)")
+                    text: root.drumMap !== "" ? root.drumMap : qsTrc("atelier", "Bateria padrão (as notas como estão)")
                     wrapMode: Text.WrapAnywhere
                     maximumLineCount: 3
                 }
@@ -827,7 +834,7 @@ Item {
                         view: root
                         nav: 42
                         onClicked: {
-                            const path = root.bridge.chooseFile(qsTrc("atelier", "Escolha o mapa da bateria (modelo: bateria.json)"), [qsTrc("atelier", "Mapa (*.json)")])
+                            const path = root.bridge.chooseFile(qsTrc("atelier", "Escolha o mapa da bateria (modelo: bateria.json)"), [qsTrc("atelier", "Mapa da bateria (*.json)")])
                             if (path !== "") {
                                 root.drumMap = path
                             }
@@ -836,7 +843,7 @@ Item {
 
                     Btn {
                         visible: root.drumMap !== ""
-                        text: qsTrc("atelier", "Usar General MIDI")
+                        text: qsTrc("atelier", "Usar a bateria padrão")
                         view: root
                         nav: 43
                         onClicked: root.drumMap = ""
@@ -848,7 +855,7 @@ Item {
 
                     text: qsTrc("atelier", "Exportar como big band")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 44
                     onClicked: root.exportBigband()

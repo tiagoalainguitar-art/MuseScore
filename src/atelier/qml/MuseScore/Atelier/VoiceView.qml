@@ -22,6 +22,7 @@ Item {
     property int navigationRowStart: 3000
 
     property int section: 0
+    readonly property var sectionNames: [qsTrc("atelier", "Melodia"), qsTrc("atelier", "Pedir"), qsTrc("atelier", "Acordes"), qsTrc("atelier", "Mapa")]
     property string notice: ""
     property string info: ""
     property var status: null
@@ -33,7 +34,7 @@ Item {
     // Destino
     property bool useSelected: false
     property string newInstrument: "violin"
-    property string selText: ""
+    readonly property string selText: root.bridge ? root.bridge.selectionInfo : ""
 
     // Melodia
     property string tempo: ""
@@ -55,7 +56,7 @@ Item {
 
     // Mapa
     property var pieceMap: null
-    property var sectionNames: ({})
+    property var mapNames: ({})
     property string mapSummary: ""
 
     function call(key, verb, path, body, opts) {
@@ -179,7 +180,7 @@ Item {
         const sections = []
         const list = root.pieceMap.sections
         for (let i = 0; i < list.length; ++i) {
-            const name = root.sectionNames[list[i].id] !== undefined ? root.sectionNames[list[i].id] : list[i].name
+            const name = root.mapNames[list[i].id] !== undefined ? root.mapNames[list[i].id] : list[i].name
             sections.push({ "name": name, "start_measure": list[i].start_measure, "end_measure": list[i].end_measure })
         }
         root.call("mapSave", "PUT", "/v1/map", { "work_id": root.bridge.workId, "sections": sections }, {})
@@ -226,14 +227,6 @@ Item {
         }
     }
 
-    Timer {
-        interval: 1000
-        repeat: true
-        running: root.visible && root.bridge
-        triggeredOnStart: true
-        onTriggered: root.selText = root.bridge.selectionText()
-    }
-
     Connections {
         target: root.bridge
 
@@ -247,7 +240,7 @@ Item {
             } else if (key === "map") {
                 root.notice = ok ? "" : message
                 root.pieceMap = ok ? data : null
-                root.sectionNames = ({})
+                root.mapNames = ({})
             } else if (key === "mapSave") {
                 root.notice = ok ? "" : message
                 root.info = ok ? qsTrc("atelier", "Nomes das seções guardados.") : ""
@@ -271,14 +264,6 @@ Item {
 
             width: flick.width - 12
             spacing: 8
-
-            SubTabs {
-                model: [qsTrc("atelier", "Melodia"), qsTrc("atelier", "Pedir"), qsTrc("atelier", "Acordes"), qsTrc("atelier", "Mapa")]
-                currentIndex: root.section
-                navigationPanel: root.navigationPanel
-                navigationRow: root.navigationRowStart
-                onCurrentIndexChanged: root.section = currentIndex
-            }
 
             NoticeStrip {
                 text: root.notice
@@ -459,7 +444,7 @@ Item {
 
                     text: qsTrc("atelier", "Escrever a melodia")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy && root.audioPath !== ""
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy && root.audioPath !== ""
                     view: root
                     nav: 12
                     onClicked: root.runMelody()
@@ -506,7 +491,7 @@ Item {
 
                     text: qsTrc("atelier", "Ouvir e pedir")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy && root.audioPath !== "" && root.voiceCommand.trim() !== ""
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy && root.audioPath !== "" && root.voiceCommand.trim() !== ""
                     view: root
                     nav: 22
                     onClicked: root.runCommand()
@@ -637,7 +622,7 @@ Item {
 
                     text: qsTrc("atelier", "Escrever os acordes")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                              && ((root.chordSource === 0 && root.audioPath !== "") || (root.chordSource === 1 && root.photoPath !== "") || (root.chordSource === 2 && root.chordText.trim() !== ""))
                     view: root
                     nav: 37
@@ -668,7 +653,7 @@ Item {
 
                     text: qsTrc("atelier", "Montar o mapa da peça")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 50
                     onClicked: root.runMap()
@@ -728,11 +713,11 @@ Item {
                             hint: qsTrc("atelier", "Nome da seção")
                             view: root
                             nav: 60 + mapSection.index
-                            value: root.sectionNames[mapSection.modelData.id] !== undefined ? root.sectionNames[mapSection.modelData.id] : mapSection.modelData.name
+                            value: root.mapNames[mapSection.modelData.id] !== undefined ? root.mapNames[mapSection.modelData.id] : mapSection.modelData.name
                             onValueChanged: {
-                                const names = root.sectionNames
+                                const names = root.mapNames
                                 names[mapSection.modelData.id] = value
-                                root.sectionNames = names
+                                root.mapNames = names
                             }
                         }
 

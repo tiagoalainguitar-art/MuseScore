@@ -22,7 +22,8 @@ Item {
     property int navigationRowStart: 100
 
     property int section: 0
-    property string selText: ""
+    readonly property var sectionNames: [qsTrc("atelier", "Ligar"), qsTrc("atelier", "Harmonia"), qsTrc("atelier", "Receitas"), qsTrc("atelier", "Contraponto"), qsTrc("atelier", "Revisar")]
+    readonly property string selText: root.bridge ? root.bridge.selectionInfo : ""
     property string notice: ""          // erro ou aviso do último pedido
     property string info: ""            // resultado que não muda a música
     property var options: []            // opções devolvidas (ligar, rearmonizar, contraponto)
@@ -49,8 +50,7 @@ Item {
     property string harmonyResult: ""
 
     // Receitas
-    property var partItems: []          // as pautas da obra (para os seletores)
-    property string partsKey: ""
+    readonly property var partItems: root.bridge ? root.bridge.partItems : []   // as pautas da obra (para os seletores)
     property var recipes: []
     property string recipeName: ""
     property var recipeDraft: null
@@ -62,13 +62,6 @@ Item {
     property string targetPart: ""
     property string details: ""
     property int counterVariants: 2
-
-    // Versões
-    property var versions: []
-    property string versionName: ""
-    property string versionNote: ""
-    property string versionBranch: ""
-    property string compareText: ""
 
     // Revisão
     property string reviewFocus: ""
@@ -133,21 +126,13 @@ Item {
         root.bridge.callTool("recipes", "GET", "/v1/recipes", {}, {})
     }
 
-    function loadVersions() {
-        if (root.bridge.workId === "") {
-            root.versions = []
-            return
-        }
-        root.bridge.callTool("versions", "GET", "/v1/versions?work=" + encodeURIComponent(root.bridge.workId), {}, {})
-    }
-
     function runTransition() {
         root.options = []
         root.analysisText = ""
         root.call("transition", "POST", "/v1/transition", {
                       "bridge_measures": root.bridgeMeasures, "mode": root.transitionMode, "variantes": root.transVariants,
                       "techniques": root.technique !== "" ? [root.technique] : [], "command": root.transitionCommand
-                  }, { "busy": true, "label": qsTrc("atelier", "Escrevendo a ponte"), "selection": "transition", "context": true })
+                  }, { "busy": true, "label": qsTrc("atelier", "Escrevendo a ponte"), "selection": "transition", "context": true, "options": true })
     }
 
     function runAnalyze() {
@@ -169,17 +154,6 @@ Item {
         root.optionsApplied = root.bridge.applyOption(root.options[index])
     }
 
-    function versionRegion(v) {
-        // A passagem de uma versão guardada: posições e fichas das pautas
-        const parts = []
-        for (let i = 0; i < v.tokens.length; ++i) {
-            if (v.tokens[i] !== "") {
-                parts.push(v.tokens[i])
-            }
-        }
-        return { first: v.start_index, last: v.end_index, parts: parts }
-    }
-
     // Só para o teste automático (ATELIER_AUTOTEST_SECAO): abre numa parte da aba
     Component.onCompleted: {
         if (root.bridge && root.bridge.testSection >= 0) {
@@ -192,32 +166,13 @@ Item {
         if (visible && root.bridge) {
             root.loadLists()
             root.loadRecipes()
-            root.loadVersions()
         }
     }
 
     onSectionChanged: {
         root.notice = ""
-        if (root.section === 4) {
-            root.loadVersions()
-        } else if (root.section === 2) {
+        if (root.section === 2) {
             root.loadRecipes()
-        }
-    }
-
-    Timer {
-        interval: 1000
-        repeat: true
-        running: root.visible && root.bridge
-        triggeredOnStart: true
-        onTriggered: {
-            root.selText = root.bridge.selectionText()
-            const parts = root.bridge.partList()
-            const key = JSON.stringify(parts)
-            if (key !== root.partsKey) {
-                root.partsKey = key
-                root.partItems = parts
-            }
         }
     }
 
@@ -272,7 +227,8 @@ Item {
                     root.harmonyResult = text + lines.join("\n") + (data.aviso ? "\n" + data.aviso : "")
                 }
             } else if (key === "next") {
-                root.notice = ok ? "" : message
+                root.notice = ok ? (data.avisos && data.avisos.length > 0 ? data.avisos.join("
+") : "") : message
                 if (ok) {
                     const lines = []
                     for (let i = 0; i < data.opcoes.length; ++i) {
@@ -289,11 +245,8 @@ Item {
                 if (ok) {
                     root.recipes = data.receitas
                 }
-            } else if (key === "recipeApply" || key === "versionRestore") {
+            } else if (key === "recipeApply" || key === "option") {
                 root.notice = ok ? "" : message
-                if (key === "versionRestore") {
-                    root.loadVersions()
-                }
             } else if (key === "recipeDescribe") {
                 root.notice = ok ? "" : message
                 root.recipeDraft = ok ? data : null
@@ -303,22 +256,6 @@ Item {
                     root.recipeDraft = null
                     root.recipeName = ""
                     root.loadRecipes()
-                }
-            } else if (key === "versions") {
-                if (ok) {
-                    root.versions = data.versoes
-                }
-            } else if (key === "versionSave" || key === "versionDelete") {
-                root.notice = ok ? "" : message
-                if (ok) {
-                    root.versionName = ""
-                    root.versionNote = ""
-                    root.loadVersions()
-                }
-            } else if (key === "versionCompare") {
-                root.notice = ok ? "" : message
-                if (ok) {
-                    root.compareText = (data.resumo || []).join("\n")
                 }
             } else if (key === "review") {
                 root.notice = ok ? "" : message
@@ -343,15 +280,6 @@ Item {
 
             width: flick.width - 12
             spacing: 8
-
-            SubTabs {
-                model: [qsTrc("atelier", "Ligar"), qsTrc("atelier", "Harmonia"), qsTrc("atelier", "Receitas"),
-                    qsTrc("atelier", "Contraponto"), qsTrc("atelier", "Versões"), qsTrc("atelier", "Revisar")]
-                currentIndex: root.section
-                navigationPanel: root.navigationPanel
-                navigationRow: root.navigationRowStart
-                onCurrentIndexChanged: root.section = currentIndex
-            }
 
             Lbl {
                 text: root.selText !== "" ? qsTrc("atelier", "Selecionado: %1").arg(root.selText) : qsTrc("atelier", "Nada selecionado no momento.")
@@ -492,7 +420,7 @@ Item {
 
                     text: qsTrc("atelier", "Ligar as seções")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 10
                     onClicked: root.runTransition()
@@ -526,7 +454,7 @@ Item {
                     Layout.fillWidth: true
 
                     text: qsTrc("atelier", "Analisar a harmonia")
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 20
                     onClicked: root.runAnalyze()
@@ -536,7 +464,7 @@ Item {
                     Layout.fillWidth: true
 
                     text: qsTrc("atelier", "Ver o que pode vir depois")
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 21
                     onClicked: {
@@ -577,7 +505,7 @@ Item {
 
                     Layout.fillWidth: true
 
-                    model: root.dropdownModel(root.treatments, qsTrc("atelier", "Tratamento: livre"))
+                    model: root.dropdownModel(root.treatments, qsTrc("atelier", "Como tratar os acordes: livre"))
                     currentIndex: 0
 
                     navigation.panel: root.navigationPanel
@@ -624,14 +552,14 @@ Item {
 
                     text: qsTrc("atelier", "Rearmonizar")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 26
                     onClicked: {
                         root.options = []
                         root.call("reharmonize", "POST", "/v1/harmony/reharmonize",
                                   { "estilo": root.style, "tratamento": root.treatment, "command": root.harmonyCommand, "melody_part": root.melodyPart, "variantes": 1 },
-                                  { "busy": true, "label": qsTrc("atelier", "Rearmonizando"), "selection": "range", "context": true })
+                                  { "busy": true, "label": qsTrc("atelier", "Rearmonizando"), "selection": "range", "context": true, "options": true })
                     }
                 }
 
@@ -712,7 +640,7 @@ Item {
 
                             Btn {
                                 text: qsTrc("atelier", "Aplicar")
-                                enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                                enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                                 accessible.name: qsTrc("atelier", "Aplicar a receita: %1").arg(recipe.modelData.nome)
                                 view: root
                                 nav: 50 + recipe.index * 2
@@ -755,7 +683,7 @@ Item {
                     Layout.fillWidth: true
 
                     text: qsTrc("atelier", "Descrever o trecho")
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 43
                     onClicked: root.call("recipeDescribe", "POST", "/v1/recipes/describe", { "nome": root.recipeName },
@@ -788,6 +716,10 @@ Item {
                             const draft = Object.assign({}, root.recipeDraft)
                             delete draft.origem
                             delete draft.salva
+                            if (!draft.id) {
+                                root.notice = qsTrc("atelier", "Dê um nome com letras à receita para ela poder ser guardada.")
+                                return
+                            }
                             root.call("recipeSave", "PUT", "/v1/recipes/" + encodeURIComponent(draft.id), draft, {})
                         }
                     }
@@ -880,157 +812,15 @@ Item {
 
                     text: qsTrc("atelier", "Escrever a voz")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 66
                     onClicked: {
                         root.options = []
                         root.call("counterpoint", "POST", "/v1/counterpoint",
                                   { "kind": root.kind, "instrument": root.instrument, "target_part": root.targetPart, "details": root.details, "command": "", "variantes": root.counterVariants },
-                                  { "busy": true, "label": qsTrc("atelier", "Escrevendo a voz nova"), "selection": "range", "context": true })
+                                  { "busy": true, "label": qsTrc("atelier", "Escrevendo a voz nova"), "selection": "range", "context": true, "options": true })
                     }
-                }
-            }
-
-            // ------------------------------------------------------------------------------------ Versões
-            ColumnLayout {
-                Layout.fillWidth: true
-                visible: root.section === 4
-                spacing: 8
-
-                Lbl {
-                    text: qsTrc("atelier", "Guarde uma foto de um trecho antes de mexer, compare com o que está agora e volte quando quiser.")
-                    dim: true
-                    maximumLineCount: 5
-                }
-
-                TextBox {
-                    hint: qsTrc("atelier", "Nome da versão")
-                    view: root
-                    nav: 80
-                    value: root.versionName
-                    onValueChanged: root.versionName = value
-                }
-
-                TextBox {
-                    hint: qsTrc("atelier", "Anotação (opcional)")
-                    view: root
-                    nav: 81
-                    value: root.versionNote
-                    onValueChanged: root.versionNote = value
-                }
-
-                TextBox {
-                    hint: qsTrc("atelier", "Ramo (opcional, ex.: ideia B)")
-                    view: root
-                    nav: 82
-                    value: root.versionBranch
-                    onValueChanged: root.versionBranch = value
-                }
-
-                Btn {
-                    Layout.fillWidth: true
-
-                    text: qsTrc("atelier", "Guardar versão do trecho selecionado")
-                    accentButton: true
-                    enabled: root.bridge && root.bridge.connected && root.bridge.workId !== ""
-                    view: root
-                    nav: 83
-                    onClicked: root.call("versionSave", "POST", "/v1/versions",
-                                         { "work_id": root.bridge.workId, "name": root.versionName, "branch": root.versionBranch !== "" ? root.versionBranch : "principal", "note": root.versionNote },
-                                         { "selection": "all" })
-                }
-
-                Lbl {
-                    visible: root.bridge && root.bridge.workId === ""
-                    text: qsTrc("atelier", "Abra uma partitura para guardar versões.")
-                    dim: true
-                }
-
-                Repeater {
-                    model: root.versions
-
-                    delegate: ColumnLayout {
-                        id: version
-
-                        required property var modelData
-                        required property int index
-
-                        Layout.fillWidth: true
-                        spacing: 4
-
-                        SeparatorLine {
-                            Layout.fillWidth: true
-                        }
-
-                        Lbl {
-                            text: version.modelData.name
-                            bold: true
-                        }
-
-                        Lbl {
-                            text: qsTrc("atelier", "Ramo %1 · compassos %2 a %3 · %4").arg(version.modelData.branch).arg(version.modelData.start_measure)
-                                  .arg(version.modelData.end_measure).arg(version.modelData.created.substring(0, 10))
-                                  + (version.modelData.note ? "\n" + version.modelData.note : "")
-                            dim: true
-                            maximumLineCount: 4
-                        }
-
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-
-                            Btn {
-                                text: qsTrc("atelier", "Comparar com agora")
-                                enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
-                                accessible.name: qsTrc("atelier", "Comparar a versão %1 com o que está agora").arg(version.modelData.name)
-                                view: root
-                                nav: 90 + version.index * 3
-                                onClicked: {
-                                    root.compareText = ""
-                                    const region = root.versionRegion(version.modelData)
-                                    root.call("versionCompare", "POST", "/v1/versions/compare",
-                                              { "work_id": root.bridge.workId, "a": version.modelData.id, "so_diferencas": true },
-                                              { "selection": "region", "selectionField": "atual", "first": region.first, "last": region.last, "parts": region.parts })
-                                }
-                            }
-
-                            Btn {
-                                text: qsTrc("atelier", "Restaurar")
-                                enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
-                                accessible.name: qsTrc("atelier", "Restaurar a versão %1").arg(version.modelData.name)
-                                view: root
-                                nav: 91 + version.index * 3
-                                onClicked: {
-                                    const region = root.versionRegion(version.modelData)
-                                    root.call("versionRestore", "POST", "/v1/versions/restore",
-                                              { "work_id": root.bridge.workId, "id": version.modelData.id },
-                                              { "busy": true, "label": qsTrc("atelier", "Restaurando a versão"), "selection": "region", "selectionField": "foto_antes",
-                                                  "first": region.first, "last": region.last, "parts": region.parts, "apply": "proposal" })
-                                }
-                            }
-
-                            Btn {
-                                text: qsTrc("atelier", "Apagar")
-                                accessible.name: qsTrc("atelier", "Apagar a versão %1").arg(version.modelData.name)
-                                view: root
-                                nav: 92 + version.index * 3
-                                onClicked: root.call("versionDelete", "DELETE", "/v1/versions/" + encodeURIComponent(version.modelData.id) + "?work=" + encodeURIComponent(root.bridge.workId), {}, {})
-                            }
-                        }
-                    }
-                }
-
-                Lbl {
-                    visible: root.versions.length === 0 && root.bridge && root.bridge.workId !== ""
-                    text: qsTrc("atelier", "Nenhuma versão guardada ainda.")
-                    dim: true
-                }
-
-                Lbl {
-                    visible: root.compareText !== ""
-                    text: root.compareText
-                    maximumLineCount: 20
                 }
             }
 
@@ -1059,7 +849,7 @@ Item {
 
                     text: qsTrc("atelier", "Revisar")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 111
                     onClicked: root.runReview()

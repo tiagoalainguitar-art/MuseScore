@@ -88,7 +88,11 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     Q_PROPERTY(QString restoredNote READ restoredNote NOTIFY restoredNoteChanged)
 
     // ferramentas das abas Compor, Biblioteca, Voz e Reaper
+    Q_PROPERTY(QString selectionInfo READ selectionInfo NOTIFY selectionInfoChanged)   // "Compassos 3 a 6 · Violino" (vazio: nada selecionado)
+    Q_PROPERTY(QVariantList partItems READ partItems NOTIFY selectionInfoChanged)       // as pautas da obra: token, name
     Q_PROPERTY(bool toolBusy READ toolBusy NOTIFY toolBusyChanged)
+    Q_PROPERTY(bool workBusy READ workBusy NOTIFY workBusyChanged)           // o chat OU uma ferramenta está esperando o cérebro
+    Q_PROPERTY(QString workLabel READ workLabel NOTIFY workBusyChanged)
     Q_PROPERTY(QString toolLabel READ toolLabel NOTIFY toolBusyChanged)
     Q_PROPERTY(int toolSeconds READ toolSeconds NOTIFY toolSecondsChanged)
     Q_PROPERTY(QVariantMap marks READ marks NOTIFY marksChanged)
@@ -101,6 +105,7 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     Q_PROPERTY(int testWidth READ testWidth CONSTANT)
     Q_PROPERTY(int testSection READ testSection CONSTANT)
     Q_PROPERTY(bool testQml READ testQml CONSTANT)
+    Q_PROPERTY(bool testMenu READ testMenu CONSTANT)
 
     QML_ELEMENT
 
@@ -152,9 +157,14 @@ public:
     QString restoredNote() const { return m_restoredNote; }
     int testTab() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_ABA") ? qEnvironmentVariableIntValue("ATELIER_AUTOTEST_ABA") : -1; }
     int testWidth() const { return qEnvironmentVariableIntValue("ATELIER_AUTOTEST_LARGURA"); }
+    bool testMenu() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_MENU"); }   // só para a captura de tela: abre a lista de abas
     bool testQml() const { return qEnvironmentVariable("ATELIER_AUTOTEST_MODE") == QLatin1String("qml") && qEnvironmentVariableIsSet("ATELIER_AUTOTEST"); }
     int testSection() const { return qEnvironmentVariableIsSet("ATELIER_AUTOTEST_SECAO") ? qEnvironmentVariableIntValue("ATELIER_AUTOTEST_SECAO") : -1; }
+    QString selectionInfo() const { return m_selectionInfo; }
+    QVariantList partItems() const { return m_partItems; }
     bool toolBusy() const { return m_toolBusy; }
+    bool workBusy() const { return m_busy || m_toolBusy || m_toolReply || m_jobWatching; }
+    QString workLabel() const { return m_busy ? tr("Pedido do chat") : m_toolLabel; }
     QString toolLabel() const { return m_toolLabel; }
     int toolSeconds() const { return m_toolSeconds; }
     QVariantMap marks() const { return m_marks; }
@@ -209,6 +219,11 @@ public:
     Q_INVOKABLE void callTool(const QString& key, const QString& verb, const QString& path, const QVariantMap& body,
                               const QVariantMap& options = QVariantMap());
     Q_INVOKABLE void cancelTool();
+    Q_INVOKABLE void cancelWork();
+    // a última aba e a última parte de cada aba (lembradas entre uma sessão e outra; o teste automático não grava nada)
+    Q_INVOKABLE int savedTab() const;
+    Q_INVOKABLE int savedSection(int tab) const;
+    Q_INVOKABLE void saveNav(int tab, int section);   // cancela o que estiver esperando: o pedido do chat ou a ferramenta
     Q_INVOKABLE bool applyOption(const QVariantMap& proposal);   // aplica uma das opções que o cérebro devolveu
     Q_INVOKABLE void markTransition(const QString& which);       // "a" ou "b": a seleção vira o fim de A ou o começo de B
     Q_INVOKABLE void clearMarks();
@@ -232,6 +247,8 @@ public:
 
 signals:
     void toolBusyChanged();
+    void selectionInfoChanged();
+    void workBusyChanged();
     void toolSecondsChanged();
     void toolFinished(const QString& key, bool ok, const QVariant& data, const QString& message);
     void marksChanged();
@@ -266,6 +283,7 @@ signals:
     void restoredNoteChanged();
     void ideaCreated();      // a ideia foi guardada (a tela pode limpar o campo)
     void ideaSentToChat();   // o painel pode mostrar a aba Chat
+    void menuRequested();           // só para a captura de tela: abre a lista de abas
     void tabRequested(int index);   // o painel mostra essa aba (posição no StackLayout)
     void transitionRequested();     // a aba Compor mostra a parte "Ligar"
     void qmlTestTick();             // só para o teste automático "qml": o roteiro do painel dá mais um passo
@@ -275,6 +293,7 @@ private:
     static constexpr int HEALTH_TIMEOUT_MS = 3000;
     static constexpr int PROPOSAL_TIMEOUT_MS = 200000;   // pedido de proposta (a IA pode levar alguns minutos)
     static constexpr int TOOL_TIMEOUT_MS = 200000;       // ações longas das abas (ponte, contraponto, foto, guia...)
+    static constexpr int MAX_JOB_FAILURES = 10;           // consultas seguidas sem resposta antes de parar de acompanhar uma tarefa
     static constexpr int MAX_INSERTED_MEASURES = 16;     // insert_measures: no máximo isto por proposta
     static constexpr int API_TIMEOUT_MS = 10000;
     static constexpr int MAX_INSTRUMENT_COUNT = 8;
@@ -291,6 +310,18 @@ private:
     QJsonObject buildRequest(const notation::INotationPtr& notation, QString& error) const;
     void onProposalFinished(QNetworkReply* reply);
     bool presentProposal(const notation::INotationPtr& notation, const QJsonObject& proposal);   // aplica em vermelho e mostra o texto
+
+    // Como a partitura estava quando o pedido saiu: se mudou até a resposta chegar, a resposta não vale (ela fala em
+    // posições de compasso e em fichas "pN" de antes).
+    struct Stamp {
+        bool valid = false;
+        int measures = 0;
+        std::vector<quint64> parts;   // identificadores das pautas, na ordem
+        size_t undo = 0;              // índice da pilha de desfazer
+    };
+    Stamp takeStamp(const notation::INotationPtr& notation) const;
+    bool stampMatches(const notation::INotationPtr& notation, const Stamp& stamp) const;
+    static QString staleMessage();
 
     // seleção e contexto que vão ao cérebro
     struct SelectionInfo {
@@ -346,10 +377,11 @@ private:
     // ferramentas
     void finishTool(const QString& key, bool ok, const QVariant& data, const QString& message);
     void onToolReply(QNetworkReply* reply, const QString& key, const QString& applyMode, bool busy, int timeoutMs,
-                     const notation::INotationWeakPtr& notation);
+                     const notation::INotationWeakPtr& notation, const Stamp& stamp);
     void setToolBusy(bool busy, const QString& label = QString());
     void pollLibraryJob();
     void setLibraryJob(const QVariantMap& job);
+    bool transitionIsValid(const notation::INotationPtr& notation, QString& error) const;
     QJsonObject transitionSelection(const notation::INotationPtr& notation, QString& error) const;
 
     // teste automático (só com a variável de ambiente ATELIER_AUTOTEST; ver fork/LEIA-ME.md)
@@ -457,8 +489,14 @@ private:
     QString m_toolLabel;
     int m_toolSeconds = 0;
     QTimer m_toolTimer;
+    QTimer m_selectionTimer;                 // atualiza "Selecionado: ..." e a lista de pautas (relógio do C++, não do QML)
+    QString m_selectionInfo;
+    QVariantList m_partItems;
     QVariantMap m_marks;                     // {a: {start, end, text}, b: {...}} (posições) e measureCount
-    int m_toolMeasureCount = 0;              // compassos da partitura quando o último pedido com seleção saiu
+    Stamp m_optionsStamp;                    // a partitura quando saiu o último pedido de opções (ligar, rearmonizar, contraponto)
+    Stamp m_requestStamp;                    // a partitura quando saiu o pedido do chat
+    bool m_jobPollPending = false;           // uma consulta da tarefa ainda não voltou
+    int m_jobFailures = 0;                   // consultas seguidas sem resposta
     QVariantMap m_libraryJob;
     QTimer m_jobTimer;
     bool m_jobWatching = false;

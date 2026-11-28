@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSettings>
 #include <QUrl>
 
 #include "engraving/dom/instrument.h"
@@ -133,6 +134,9 @@ QJsonArray AtelierBridge::formationJson() const
     QJsonArray list;
     for (const QVariant& item : formation()) {
         const QVariantMap map = item.toMap();
+        if (map.value("count").toInt() <= 0) {
+            continue;   // instrumento com 0 não vai ao cérebro
+        }
         QJsonObject entry { { "instrument", map.value("instrument").toString() }, { "count", map.value("count").toInt() } };
         if (map.value("per_staff").toInt() > 0) {
             entry["per_staff"] = map.value("per_staff").toInt();
@@ -339,28 +343,39 @@ void AtelierBridge::clearMarks()
     emit marksChanged();
 }
 
-QJsonObject AtelierBridge::transitionSelection(const INotationPtr& notation, QString& error) const
+bool AtelierBridge::transitionIsValid(const INotationPtr& notation, QString& error) const
 {
     Score* score = notation->elements()->msScore();
     const QVariantMap a = m_marks.value("a").toMap();
     const QVariantMap b = m_marks.value("b").toMap();
     if (a.isEmpty() || b.isEmpty()) {
         error = tr("Marque o fim da seção A e o começo da seção B (selecione os compassos e toque em Marcar).");
-        return {};
+        return false;
     }
     if (m_marks.value("measureCount").toInt() != static_cast<int>(score->nmeasures())) {
         error = tr("A partitura mudou depois de você marcar A e B. Marque de novo.");
+        return false;
+    }
+    if (a.value("last").toInt() >= b.value("first").toInt()) {
+        error = tr("A seção A precisa terminar antes de a seção B começar. Marque de novo.");
+        return false;
+    }
+    return true;
+}
+
+QJsonObject AtelierBridge::transitionSelection(const INotationPtr& notation, QString& error) const
+{
+    Score* score = notation->elements()->msScore();
+    if (!transitionIsValid(notation, error)) {
         return {};
     }
+    const QVariantMap a = m_marks.value("a").toMap();
+    const QVariantMap b = m_marks.value("b").toMap();
     // O cérebro só lê 8 compassos de cada ponta: A vale pelos últimos e B pelos primeiros.
     const int aEnd = a.value("last").toInt();
     const int aStart = std::max(a.value("first").toInt(), aEnd - MARK_MAX_MEASURES + 1);
     const int bStart = b.value("first").toInt();
     const int bEnd = std::min(b.value("last").toInt(), bStart + MARK_MAX_MEASURES - 1);
-    if (aEnd >= bStart) {
-        error = tr("A seção A precisa terminar antes de a seção B começar. Marque de novo.");
-        return {};
-    }
     QString xml;
     if (!exportMusicXml(notation, xml, error)) {
         return {};
@@ -389,19 +404,22 @@ QJsonObject AtelierBridge::transitionSelection(const INotationPtr& notation, QSt
 
 void AtelierBridge::setToolBusy(bool busy, const QString& label)
 {
+    const bool wasBusy = workBusy();
     if (busy) {
         m_toolSeconds = 0;
         m_toolTimer.start(1000);
-    } else {
+    } else if (!m_busy) {
         m_toolTimer.stop();
     }
-    if (m_toolBusy == busy && m_toolLabel == label) {
-        return;
+    if (m_toolBusy != busy || m_toolLabel != label) {
+        m_toolBusy = busy;
+        m_toolLabel = busy ? label : QString();
+        emit toolBusyChanged();
+        emit toolSecondsChanged();
     }
-    m_toolBusy = busy;
-    m_toolLabel = busy ? label : QString();
-    emit toolBusyChanged();
-    emit toolSecondsChanged();
+    if (wasBusy != workBusy()) {
+        emit workBusyChanged();
+    }
 }
 
 void AtelierBridge::finishTool(const QString& key, bool ok, const QVariant& data, const QString& message)
@@ -409,11 +427,43 @@ void AtelierBridge::finishTool(const QString& key, bool ok, const QVariant& data
     emit toolFinished(key, ok, data, message);
 }
 
+QString AtelierBridge::staleMessage()
+{
+    return tr("A partitura mudou enquanto eu trabalhava; peça de novo.");
+}
+
+AtelierBridge::Stamp AtelierBridge::takeStamp(const INotationPtr& notation) const
+{
+    Stamp stamp;
+    Score* score = notation ? notation->elements()->msScore() : nullptr;
+    if (!score) {
+        return stamp;
+    }
+    stamp.valid = true;
+    stamp.measures = static_cast<int>(score->nmeasures());
+    for (const Part* part : score->parts()) {
+        stamp.parts.push_back(part->id().toUint64());
+    }
+    stamp.undo = notation->undoStack()->currentStateIndex();
+    return stamp;
+}
+
+bool AtelierBridge::stampMatches(const INotationPtr& notation, const Stamp& stamp) const
+{
+    if (!stamp.valid || !notation) {
+        return false;
+    }
+    const Stamp now = takeStamp(notation);
+    return now.valid && now.measures == stamp.measures && now.parts == stamp.parts && now.undo == stamp.undo;
+}
+
 void AtelierBridge::callTool(const QString& key, const QString& verb, const QString& path, const QVariantMap& body,
                              const QVariantMap& options)
 {
     const bool busy = options.value("busy").toBool();
-    if (busy && (m_toolBusy || m_toolReply)) {
+    const QString applyMode = options.value("apply").toString();
+    // Uma ação longa por vez, do chat ou de qualquer aba: duas propostas ao mesmo tempo se atropelariam na partitura.
+    if ((busy || applyMode == QLatin1String("proposal")) && workBusy()) {
         finishTool(key, false, QVariant(), tr("Já há uma ação em andamento. Espere terminar ou toque em Cancelar."));
         return;
     }
@@ -426,33 +476,17 @@ void AtelierBridge::callTool(const QString& key, const QString& verb, const QStr
         return;
     }
 
-    const QString applyMode = options.value("apply").toString();
-    if (applyMode == QLatin1String("proposal")) {
-        // Como no chat: o que foi aceito antes ganha a versão final, e uma proposta pendente é aceita antes de a próxima chegar.
-        finalizeLearning();
-        if (m_hasProposal) {
-            acceptProposal();
-        }
-        m_helloRequest = false;
-    }
-
-    QJsonObject json = QJsonObject::fromVariantMap(body);
+    // 1) Confere tudo o que dá para conferir ANTES de mexer em qualquer coisa (aceitar a proposta pendente é mexer).
     QString error;
     SelectionInfo info;
     bool haveInfo = false;
+    const QString selectionField = options.value("selectionField", QStringLiteral("selection")).toString();
     if (selectionMode == QLatin1String("range") || selectionMode == QLatin1String("all")) {
         if (!readSelection(notation, selectionMode == QLatin1String("all"), info, error)) {
             finishTool(key, false, QVariant(), error);
             return;
         }
         haveInfo = true;
-        const QJsonObject selection = selectionJson(notation, info, error);
-        if (selection.isEmpty()) {
-            finishTool(key, false, QVariant(), error);
-            return;
-        }
-        json[options.value("selectionField", QStringLiteral("selection")).toString()] = selection;
-        m_toolMeasureCount = info.measureCount;
     } else if (selectionMode == QLatin1String("region")) {
         // Uma passagem dada por posições (a de uma versão guardada): todas as pautas, ou as fichas dadas em "parts".
         Score* score = notation->elements()->msScore();
@@ -477,21 +511,39 @@ void AtelierBridge::callTool(const QString& key, const QString& verb, const QStr
         }
         info.measureCount = total;
         haveInfo = true;
+    } else if (selectionMode == QLatin1String("transition") && !transitionIsValid(notation, error)) {
+        finishTool(key, false, QVariant(), error);
+        return;
+    }
+
+    // 2) Como no chat: o que foi aceito antes ganha a versão final, e uma proposta pendente é aceita antes de a próxima chegar.
+    if (applyMode == QLatin1String("proposal")) {
+        finalizeLearning();
+        if (m_hasProposal) {
+            acceptProposal();
+        }
+        m_helloRequest = false;
+    }
+
+    // 3) Monta o pedido (exporta a partitura). O texto do pedido anterior sai da tela.
+    if (busy && !m_hasProposal) {
+        setExplanation(QString());
+    }
+    QJsonObject json = QJsonObject::fromVariantMap(body);
+    if (haveInfo) {
         const QJsonObject selection = selectionJson(notation, info, error);
         if (selection.isEmpty()) {
             finishTool(key, false, QVariant(), error);
             return;
         }
-        json[options.value("selectionField", QStringLiteral("selection")).toString()] = selection;
-        m_toolMeasureCount = total;
+        json[selectionField] = selection;
     } else if (selectionMode == QLatin1String("transition")) {
         const QJsonObject selection = transitionSelection(notation, error);
         if (selection.isEmpty()) {
             finishTool(key, false, QVariant(), error);
             return;
         }
-        json[options.value("selectionField", QStringLiteral("selection")).toString()] = selection;
-        m_toolMeasureCount = static_cast<int>(notation->elements()->msScore()->nmeasures());
+        json[selectionField] = selection;
     }
     if (options.value("musicxml").toBool()) {
         QString xml;
@@ -500,10 +552,13 @@ void AtelierBridge::callTool(const QString& key, const QString& verb, const QStr
             return;
         }
         json[QStringLiteral("musicxml")] = xml;
-        m_toolMeasureCount = static_cast<int>(notation->elements()->msScore()->nmeasures());
     }
     if (options.value("context").toBool()) {
         json[QStringLiteral("context")] = contextJson(notation, haveInfo ? &info : nullptr, options.value("formation").toBool() && m_mode == MODE_ORCHESTRATE);
+    }
+    const Stamp stamp = takeStamp(notation);
+    if (options.value("options").toBool()) {
+        m_optionsStamp = stamp;   // a escolha de uma das opções só vale se a partitura continuar como estava
     }
 
     const int timeoutMs = options.value("timeout", TOOL_TIMEOUT_MS).toInt();
@@ -527,13 +582,13 @@ void AtelierBridge::callTool(const QString& key, const QString& verb, const QStr
         setToolBusy(true, options.value("label").toString());
     }
     const INotationWeakPtr weakNotation = notation;
-    connect(reply, &QNetworkReply::finished, this, [this, reply, key, applyMode, busy, timeoutMs, weakNotation]() {
-        onToolReply(reply, key, applyMode, busy, timeoutMs, weakNotation);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key, applyMode, busy, timeoutMs, weakNotation, stamp]() {
+        onToolReply(reply, key, applyMode, busy, timeoutMs, weakNotation, stamp);
     });
 }
 
 void AtelierBridge::onToolReply(QNetworkReply* reply, const QString& key, const QString& applyMode, bool busy, int timeoutMs,
-                                const INotationWeakPtr& weakNotation)
+                                const INotationWeakPtr& weakNotation, const Stamp& stamp)
 {
     reply->deleteLater();
     bool cancelled = false;
@@ -565,11 +620,26 @@ void AtelierBridge::onToolReply(QNetworkReply* reply, const QString& key, const 
 
     const QVariant data = doc.isArray() ? QVariant(doc.array().toVariantList()) : QVariant(doc.object().toVariantMap());
     if (applyMode == QLatin1String("proposal") && doc.isObject() && doc.object().contains(QStringLiteral("operations"))) {
-        const bool applied = presentProposal(weakNotation.lock(), doc.object());
+        INotationPtr notation = weakNotation.lock();
+        if (!stampMatches(notation, stamp)) {
+            setExplanation(staleMessage());
+            finishTool(key, false, data, staleMessage());
+            return;
+        }
+        const bool applied = presentProposal(notation, doc.object());
         finishTool(key, applied, data, m_explanation);
         return;
     }
     finishTool(key, true, data, QString());
+}
+
+void AtelierBridge::cancelWork()
+{
+    if (m_busy) {
+        cancelRequest();
+    } else {
+        cancelTool();
+    }
 }
 
 void AtelierBridge::cancelTool()
@@ -594,14 +664,20 @@ void AtelierBridge::cancelTool()
 
 bool AtelierBridge::applyOption(const QVariantMap& proposal)
 {
+    const auto refuse = [this](const QString& message) {
+        setExplanation(message);
+        finishTool(QStringLiteral("option"), false, QVariant(), message);
+        return false;
+    };
     INotationPtr notation = globalContext()->currentNotation();
     if (!notation) {
-        setExplanation(tr("Abra uma partitura primeiro."));
-        return false;
+        return refuse(tr("Abra uma partitura primeiro."));
     }
-    if (m_toolMeasureCount > 0 && m_toolMeasureCount != static_cast<int>(notation->elements()->msScore()->nmeasures())) {
-        setExplanation(tr("A partitura mudou depois do pedido (o número de compassos é outro). Peça de novo."));
-        return false;
+    if (workBusy()) {
+        return refuse(tr("Já há uma ação em andamento. Espere terminar ou toque em Cancelar."));
+    }
+    if (!stampMatches(notation, m_optionsStamp)) {
+        return refuse(staleMessage());
     }
     finalizeLearning();
     if (m_hasProposal) {
@@ -609,6 +685,34 @@ bool AtelierBridge::applyOption(const QVariantMap& proposal)
     }
     m_helloRequest = false;
     return presentProposal(notation, QJsonObject::fromVariantMap(proposal));
+}
+
+// ------------------------------------------------------------------ lembrar a aba e a parte de cada aba
+
+int AtelierBridge::savedTab() const
+{
+    if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST")) {
+        return 0;
+    }
+    return QSettings().value(QStringLiteral("atelier/nav/tab"), 0).toInt();
+}
+
+int AtelierBridge::savedSection(int tab) const
+{
+    if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST")) {
+        return 0;
+    }
+    return QSettings().value(QStringLiteral("atelier/nav/section%1").arg(tab), 0).toInt();
+}
+
+void AtelierBridge::saveNav(int tab, int section)
+{
+    if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST")) {
+        return;   // o teste automático não mexe nas configurações do compositor
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("atelier/nav/tab"), tab);
+    settings.setValue(QStringLiteral("atelier/nav/section%1").arg(tab), section);
 }
 
 // ------------------------------------------------------------------ arquivos, pastas e perfil
@@ -698,7 +802,7 @@ void AtelierBridge::setLibraryJob(const QVariantMap& job)
 
 void AtelierBridge::startJob(const QString& path, const QVariantMap& body)
 {
-    if (m_jobWatching || m_toolBusy) {
+    if (workBusy()) {
         if (!path.isEmpty()) {   // só olhar o que já está rodando (path vazio) não é um pedido novo: não reclama
             finishTool(QStringLiteral("job"), false, QVariant(), tr("Já há uma ação em andamento. Espere terminar ou toque em Cancelar."));
         }
@@ -706,6 +810,8 @@ void AtelierBridge::startJob(const QString& path, const QVariantMap& body)
     }
     const auto watch = [this]() {
         m_jobWatching = true;
+        m_jobPollPending = false;
+        m_jobFailures = 0;
         setToolBusy(true, tr("Trabalhando na biblioteca"));
         if (!m_jobTimer.isActive()) {
             m_jobTimer.start(1000);
@@ -735,16 +841,26 @@ void AtelierBridge::startJob(const QString& path, const QVariantMap& body)
 
 void AtelierBridge::pollLibraryJob()
 {
-    if (!m_jobWatching) {
+    if (!m_jobWatching || m_jobPollPending) {   // uma consulta de cada vez
         return;
     }
+    m_jobPollPending = true;
     callApi("GET", QString::fromLatin1(JOB_PATH), QJsonDocument(), [this](int status, const QJsonDocument& json) {
+        m_jobPollPending = false;
         if (!m_jobWatching) {
             return;
         }
         if (status != 200) {
-            return;   // o cérebro não respondeu desta vez: tenta de novo no próximo tique
+            // O cérebro não respondeu desta vez: tenta de novo no próximo tique, mas não para sempre.
+            if (++m_jobFailures >= MAX_JOB_FAILURES) {
+                m_jobWatching = false;
+                m_jobTimer.stop();
+                setToolBusy(false);
+                finishTool(QStringLiteral("job"), false, QVariant(), apiError(status, json) + QLatin1Char(' ') + tr("Parei de acompanhar a tarefa."));
+            }
+            return;
         }
+        m_jobFailures = 0;
         const QJsonObject job = json.object();
         setLibraryJob(job.toVariantMap());
         const int done = job.value(QStringLiteral("feito")).toInt();

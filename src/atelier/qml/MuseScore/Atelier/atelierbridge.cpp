@@ -71,6 +71,18 @@ AtelierBridge::AtelierBridge(QObject* parent)
 
     QTimer::singleShot(0, this, &AtelierBridge::refreshHealth);
 
+    m_selectionTimer.setInterval(1000);
+    connect(&m_selectionTimer, &QTimer::timeout, this, [this]() {
+        const QString text = selectionText();
+        const QVariantList parts = partList();
+        if (text != m_selectionInfo || parts != m_partItems) {
+            m_selectionInfo = text;
+            m_partItems = parts;
+            emit selectionInfoChanged();
+        }
+    });
+    m_selectionTimer.start();
+
     // Ferramentas das outras abas: o relógio do "processando" e o acompanhamento das tarefas em segundo plano.
     connect(&m_toolTimer, &QTimer::timeout, this, [this]() {
         ++m_toolSeconds;
@@ -109,6 +121,19 @@ AtelierBridge::AtelierBridge(QObject* parent)
 
 AtelierBridge::~AtelierBridge()
 {
+    // Nada de resposta chegando para uma ponte que já não existe: para os pedidos e os relógios.
+    m_pollTimer.stop();
+    m_toolTimer.stop();
+    m_selectionTimer.stop();
+    m_jobTimer.stop();
+    m_autotestTimer.stop();
+    for (QNetworkReply* reply : { m_proposalReply.data(), m_toolReply.data() }) {
+        if (reply) {
+            reply->disconnect(this);
+            reply->abort();
+        }
+    }
+
     // Só para o teste automático: registra quando a ponte deixa de existir (o painel foi desmontado).
     if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST") && !QCoreApplication::closingDown()) {
         autotestLog(QStringLiteral("  [ponte destruida] com o programa ainda aberto"));
@@ -120,9 +145,12 @@ AtelierBridge::~AtelierBridge()
 QString AtelierBridge::statusText() const
 {
     if (m_connected) {
-        return m_model.isEmpty()
-               ? tr("Cérebro conectado")
-               : tr("Cérebro conectado (%1)").arg(m_model);
+        // O nome do modelo, sem o código ("claude-sonnet-5-5" vira "Sonnet").
+        const QString lower = m_model.toLower();
+        const QString friendly = lower.contains(QLatin1String("haiku")) ? QStringLiteral("Haiku")
+                                 : lower.contains(QLatin1String("sonnet")) ? QStringLiteral("Sonnet")
+                                 : lower.contains(QLatin1String("opus")) ? QStringLiteral("Opus") : QString();
+        return friendly.isEmpty() ? tr("Cérebro conectado") : tr("Cérebro conectado (%1)").arg(friendly);
     }
     return tr("Cérebro desligado. Abra o Atelier pelo atalho que liga o cérebro.");
 }
@@ -172,9 +200,20 @@ void AtelierBridge::setBusy(bool busy)
     if (m_busy == busy) {
         return;
     }
+    const bool wasBusy = workBusy();
     m_busy = busy;
+    if (busy) {
+        m_toolSeconds = 0;
+        m_toolTimer.start(1000);   // o mesmo relógio "Processando… N s" das outras abas
+    } else if (!m_toolBusy) {
+        m_toolTimer.stop();
+    }
     emit busyChanged();
     emit messagesChanged();   // o pedido ainda sem resposta aparece (ou some) do chat
+    if (wasBusy != workBusy()) {
+        emit workBusyChanged();
+        emit toolSecondsChanged();
+    }
 }
 
 void AtelierBridge::setHasProposal(bool has)
@@ -273,6 +312,10 @@ void AtelierBridge::sendSelection()
     if (m_busy) {
         return;
     }
+    if (workBusy()) {   // uma ferramenta de outra aba está esperando o cérebro
+        setExplanation(tr("Há outra ação em andamento. Espere terminar ou toque em Cancelar."));
+        return;
+    }
 
     INotationPtr notation = globalContext()->currentNotation();
     if (!notation) {
@@ -305,6 +348,7 @@ void AtelierBridge::sendSelection()
     request.setTransferTimeout(PROPOSAL_TIMEOUT_MS);
 
     m_cancelRequested = false;
+    m_requestStamp = takeStamp(notation);
     m_proposalNotation = notation;
     m_pendingCommand = m_command.trimmed();
     m_helloRequest = m_pendingCommand == QLatin1String("__hello__");   // pedido de teste da ponte: não entra no aprendizado
@@ -356,11 +400,15 @@ void AtelierBridge::onProposalFinished(QNetworkReply* reply)
     }
     if (status != 200) {
         m_proposalNotation.reset();
-        const QString message = json.value(QStringLiteral("erro")).toString();
-        setExplanation(message.isEmpty() ? tr("O cérebro respondeu com erro (%1).").arg(status) : message);
+        setExplanation(apiError(status, QJsonDocument(json)));
         return;
     }
 
+    if (!stampMatches(m_proposalNotation.lock(), m_requestStamp)) {
+        m_proposalNotation.reset();
+        setExplanation(staleMessage());
+        return;
+    }
     presentProposal(m_proposalNotation.lock(), json);
 }
 
@@ -443,6 +491,7 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
 
     bool ok = true;
     bool createdStaff = false;
+    bool replacedAlready = false;
     Part* lastAdded = nullptr;
 
     // Para o aprendizado: as pautas que a proposta escreveu (na ordem das operações) e os compassos.
@@ -492,6 +541,7 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
                 ok = false;
                 break;
             }
+            replacedAlready = true;
             const quint64 partId = target->id().toUint64();
             if (std::find(learning.partIds.begin(), learning.partIds.end(), partId) == learning.partIds.end()) {
                 learning.partIds.push_back(partId);
@@ -501,6 +551,11 @@ bool AtelierBridge::applyProposal(const INotationPtr& notation, const QJsonObjec
         } else if (kind == QLatin1String("insert_measures")) {
             // Compassos novos para a ponte de uma transição. Roda antes dos replace_region, que já usam as posições
             // contadas depois da inserção.
+            if (replacedAlready) {
+                error = tr("A proposta pede compassos novos depois de já ter trocado outros compassos; a ordem das operações não vale.");
+                ok = false;
+                break;
+            }
             if (!insertMeasures(notation, op, error)) {
                 ok = false;
                 break;
@@ -788,7 +843,7 @@ bool AtelierBridge::insertMeasures(const INotationPtr& notation, const QJsonObje
 
     for (int i = 0; i < count; ++i) {
         const Measure* inserted = score->crMeasure(afterIdx + 1 + i);
-        if (!inserted || inserted->timesig() != wanted) {
+        if (!inserted || !inserted->timesig().identical(wanted)) {
             undo->rollbackChanges();
             error = tr("Os compassos novos não ficaram em %1/%2; a proposta foi desfeita.").arg(numerator).arg(denominator);
             return false;
@@ -1512,7 +1567,21 @@ QString AtelierBridge::apiError(int status, const QJsonDocument& json)
         return tr("Não consegui falar com o cérebro. Abra o Atelier pelo atalho que liga o cérebro.");
     }
     const QString message = json.object().value(QStringLiteral("erro")).toString();
-    return message.isEmpty() ? tr("O cérebro respondeu com erro (%1).").arg(status) : message;
+    if (!message.isEmpty()) {
+        return message;
+    }
+    if (status == 404 || status == 405) {
+        return tr("Não encontrei esse recurso no cérebro. Ele pode ser de uma versão mais antiga: feche tudo e abra de novo pelo atalho.");
+    }
+    // O FastAPI devolve "detail" quando o pedido nem chega a ser entendido (texto ou lista de problemas).
+    const QJsonValue detail = json.object().value(QStringLiteral("detail"));
+    if (detail.isString() && !detail.toString().isEmpty()) {
+        return detail.toString();
+    }
+    if (detail.isArray()) {
+        return tr("O pedido não está no formato que o cérebro espera (%1). Feche tudo e abra de novo pelo atalho.").arg(status);
+    }
+    return tr("O cérebro respondeu com erro (%1).").arg(status);
 }
 
 // ------------------------------------------------------------------ obra e caderno

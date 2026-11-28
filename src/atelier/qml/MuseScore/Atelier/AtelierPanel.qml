@@ -23,9 +23,33 @@ Item {
     }
 
     // Só para o teste automático (ver fork/LEIA-ME.md): abre numa aba e/ou com o painel mais estreito.
+    // A aba aberta: a posição dela no StackLayout (0 Conversa, 1 Formação, 2 Caderno, 3 Ideias, 4 Versões e Backups, 5 Compor,
+    // 6 Biblioteca, 7 Voz, 8 Reaper). Lembrada entre uma sessão e outra, junto com a parte de cada aba.
+    property int currentTab: 0
+    readonly property var views: [chatView, formationView, notebookView, ideasView, historyView, comporView, libraryView, voiceView, reaperView]
+    readonly property var currentView: root.views[root.currentTab]
+
     Component.onCompleted: {
         if (atelierBridge.testTab >= 0) {
-            tabBar.currentIndex = atelierBridge.testTab
+            root.currentTab = atelierBridge.testTab
+        } else {
+            root.currentTab = Math.max(0, Math.min(8, atelierBridge.savedTab()))
+        }
+        if (atelierBridge.testSection < 0) {
+            for (let i = 4; i <= 8; ++i) {
+                root.views[i].section = atelierBridge.savedSection(i)
+            }
+        }
+    }
+
+    onCurrentTabChanged: atelierBridge.saveNav(root.currentTab, root.currentView && root.currentView.section !== undefined ? root.currentView.section : 0)
+
+    Connections {
+        target: root.currentView
+        ignoreUnknownSignals: true
+
+        function onSectionChanged() {
+            atelierBridge.saveNav(root.currentTab, root.currentView.section)
         }
     }
 
@@ -42,11 +66,15 @@ Item {
         target: atelierBridge
 
         function onIdeaSentToChat() {
-            tabBar.currentIndex = 0
+            root.currentTab = 0
+        }
+
+        function onMenuRequested() {
+            tabMenu.open()   // só para a captura de tela
         }
 
         function onTabRequested(index) {
-            tabBar.currentIndex = index
+            root.currentTab = index
         }
     }
 
@@ -271,79 +299,120 @@ Item {
             Layout.fillWidth: true
         }
 
-        // Nove abas não cabem numa linha só nos 300 px do painel: os botões quebram de linha. `currentIndex` é a posição da
-        // aba no StackLayout (as cinco primeiras mantêm o número de antes: Chat, Formação, Caderno, Ideias e Backups).
-        Flow {
-            id: tabBar
-
-            property int currentIndex: 0
-
+        // Primeira linha: a lista de abas em grupos, mais dois botões fixos (Conversa e Compor). Segunda linha: as partes da aba.
+        RowLayout {
             Layout.fillWidth: true
             spacing: 4
 
-            Repeater {
-                model: [
-                    { "label": qsTrc("atelier", "Chat"), "stack": 0 },
-                    { "label": qsTrc("atelier", "Compor"), "stack": 5 },
-                    { "label": qsTrc("atelier", "Biblioteca"), "stack": 6 },
-                    { "label": qsTrc("atelier", "Voz"), "stack": 7 },
-                    { "label": qsTrc("atelier", "Reaper"), "stack": 8 },
-                    { "label": qsTrc("atelier", "Formação"), "stack": 1 },
-                    { "label": qsTrc("atelier", "Caderno"), "stack": 2 },
-                    { "label": qsTrc("atelier", "Ideias"), "stack": 3 },
-                    { "label": qsTrc("atelier", "Backups"), "stack": 4 }
+            TabMenu {
+                id: tabMenu
+
+                Layout.fillWidth: true
+
+                current: root.currentTab
+                navigationPanel: navPanel
+                navigationRow: 0
+                groups: [
+                    { "title": qsTrc("atelier", "Escrever"), "items": [{ "label": qsTrc("atelier", "Conversa"), "stack": 0 },
+                                                                          { "label": qsTrc("atelier", "Compor"), "stack": 5 },
+                                                                          { "label": qsTrc("atelier", "Voz"), "stack": 7 }] },
+                    { "title": qsTrc("atelier", "Obra"), "items": [{ "label": qsTrc("atelier", "Formação"), "stack": 1 },
+                                                                     { "label": qsTrc("atelier", "Caderno"), "stack": 2 },
+                                                                     { "label": qsTrc("atelier", "Ideias"), "stack": 3 },
+                                                                     { "label": qsTrc("atelier", "Versões e Backups"), "stack": 4 }] },
+                    { "title": qsTrc("atelier", "Consultar"), "items": [{ "label": qsTrc("atelier", "Biblioteca"), "stack": 6 }] },
+                    { "title": qsTrc("atelier", "Exportar"), "items": [{ "label": qsTrc("atelier", "Reaper"), "stack": 8 }] }
                 ]
 
-                delegate: FlatButton {
-                    id: tabButton
-
-                    required property var modelData
-                    required property int index
-
-                    text: tabButton.modelData.label
-                    accentButton: tabBar.currentIndex === tabButton.modelData.stack
-                    minWidth: 0
-
-                    navigation.panel: navPanel
-                    navigation.row: 0
-                    navigation.column: tabButton.index
-
-                    onClicked: tabBar.currentIndex = tabButton.modelData.stack
+                onPicked: function(stack) {
+                    root.currentTab = stack
                 }
+            }
+
+            FlatButton {
+                icon: IconCode.LYRICS
+                accentButton: root.currentTab === 0
+                toolTipTitle: qsTrc("atelier", "Conversa")
+                accessible.name: qsTrc("atelier", "Conversa")
+
+                navigation.panel: navPanel
+                navigation.row: 0
+                navigation.column: 1
+
+                onClicked: root.currentTab = 0
+            }
+
+            FlatButton {
+                icon: IconCode.MUSIC_NOTES
+                accentButton: root.currentTab === 5
+                toolTipTitle: qsTrc("atelier", "Compor")
+                accessible.name: qsTrc("atelier", "Compor")
+
+                navigation.panel: navPanel
+                navigation.row: 0
+                navigation.column: 2
+
+                onClicked: root.currentTab = 5
+            }
+        }
+
+        SubNav {
+            Layout.fillWidth: true
+
+            visible: model.length > 0
+            model: root.currentView && root.currentView.sectionNames ? root.currentView.sectionNames : []
+            currentIndex: root.currentView && root.currentView.section !== undefined ? root.currentView.section : 0
+            navigationPanel: navPanel
+            navigationRow: 1
+
+            onPicked: function(index) {
+                root.currentView.section = index
             }
         }
 
         StackLayout {
+            id: stackLayout
+
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            currentIndex: tabBar.currentIndex
+            currentIndex: root.currentTab
 
             ChatView {
+                id: chatView
+
                 bridge: atelierBridge
                 navigationPanel: navPanel
                 navigationRowStart: 10
             }
 
             FormationView {
+                id: formationView
+
                 bridge: atelierBridge
                 navigationPanel: navPanel
                 navigationRowStart: 20
             }
 
             NotebookView {
+                id: notebookView
+
                 bridge: atelierBridge
                 navigationPanel: navPanel
                 navigationRowStart: 30
             }
 
             IdeasView {
+                id: ideasView
+
                 bridge: atelierBridge
                 navigationPanel: navPanel
                 navigationRowStart: 1000
             }
 
-            BackupsView {
+            HistoryView {
+                id: historyView
+
                 bridge: atelierBridge
                 navigationPanel: navPanel
                 navigationRowStart: 5000
@@ -386,21 +455,22 @@ Item {
             Layout.fillWidth: true
         }
 
-        // O que o Atelier está fazendo (uma ação longa de qualquer aba): o tempo passa e dá para parar de esperar
+        // O que o Atelier está fazendo (o chat ou uma ação de qualquer aba): o tempo passa e dá para parar de esperar. Enquanto
+        // isso nenhum botão de pedido funciona, para duas propostas não se atropelarem.
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
 
-            visible: atelierBridge.toolBusy
+            visible: atelierBridge.workBusy
 
             StyledTextLabel {
                 Layout.fillWidth: true
 
-                text: qsTrc("atelier", "Processando… %1 s
-%2").arg(atelierBridge.toolSeconds).arg(atelierBridge.toolLabel)
+                text: qsTrc("atelier", "Processando… %1 s").arg(atelierBridge.toolSeconds) + "\n" + atelierBridge.workLabel
+                      + "\n" + qsTrc("atelier", "Os botões de pedido voltam quando terminar.")
                 horizontalAlignment: Text.AlignLeft
                 wrapMode: Text.WordWrap
-                maximumLineCount: 4
+                maximumLineCount: 5
             }
 
             FlatButton {
@@ -411,7 +481,7 @@ Item {
                 navigation.row: 9999
                 navigation.column: 0
 
-                onClicked: atelierBridge.cancelTool()
+                onClicked: atelierBridge.cancelWork()
             }
         }
 
@@ -422,7 +492,7 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(contentHeight, 90)
 
-            visible: tabBar.currentIndex !== 0 && atelierBridge.explanation !== ""
+            visible: root.currentTab !== 0 && atelierBridge.hasProposal && atelierBridge.explanation !== ""
 
             contentWidth: width
             contentHeight: proposalLabel.implicitHeight
@@ -440,6 +510,18 @@ Item {
             }
         }
 
+        // Há música em vermelho esperando uma resposta (de qualquer aba)
+        StyledTextLabel {
+            Layout.fillWidth: true
+
+            visible: atelierBridge.hasProposal && root.currentTab !== 0
+            text: qsTrc("atelier", "Há música em vermelho na partitura: aceite ou rejeite.")
+            font: ui.theme.bodyBoldFont
+            horizontalAlignment: Text.AlignLeft
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
+        }
+
         // Aceitar e Rejeitar valem para a proposta pendente e ficam visíveis em todas as abas
         RowLayout {
             Layout.fillWidth: true
@@ -450,6 +532,7 @@ Item {
 
                 text: qsTrc("atelier", "Aceitar")
                 enabled: atelierBridge.hasProposal
+                accentButton: atelierBridge.hasProposal
 
                 navigation.panel: navPanel
                 navigation.row: 10000
@@ -463,6 +546,7 @@ Item {
 
                 text: qsTrc("atelier", "Rejeitar")
                 enabled: atelierBridge.hasProposal
+                accentButton: atelierBridge.hasProposal
 
                 navigation.panel: navPanel
                 navigation.row: 10000

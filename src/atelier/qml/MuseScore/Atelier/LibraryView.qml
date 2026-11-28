@@ -21,6 +21,7 @@ Item {
     property int navigationRowStart: 2000
 
     property int section: 0
+    readonly property var sectionNames: [qsTrc("atelier", "Livros"), qsTrc("atelier", "Guia"), qsTrc("atelier", "Regras"), qsTrc("atelier", "Meu gosto")]
     property string notice: ""
     property string info: ""
 
@@ -55,6 +56,7 @@ Item {
 
     function call(key, verb, path, body, opts) {
         root.notice = ""
+        root.info = ""
         root.bridge.callTool(key, verb, path, body, opts)
     }
 
@@ -238,14 +240,6 @@ Item {
             width: flick.width - 12
             spacing: 8
 
-            SubTabs {
-                model: [qsTrc("atelier", "Livros"), qsTrc("atelier", "Guia"), qsTrc("atelier", "Regras"), qsTrc("atelier", "Meu gosto")]
-                currentIndex: root.section
-                navigationPanel: root.navigationPanel
-                navigationRow: root.navigationRowStart
-                onCurrentIndexChanged: root.section = currentIndex
-            }
-
             NoticeStrip {
                 text: root.notice !== "" ? root.notice : (root.library && root.library.aviso ? root.library.aviso : "")
             }
@@ -299,7 +293,7 @@ Item {
 
                     text: qsTrc("atelier", "Ler a biblioteca agora")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy && root.bridge.libraryFolder !== ""
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy && root.bridge.libraryFolder !== ""
                     view: root
                     nav: 3
                     onClicked: {
@@ -332,7 +326,7 @@ Item {
                     Layout.fillWidth: true
 
                     text: qsTrc("atelier", "Mandar esta obra para a biblioteca")
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy && root.bridge.libraryFolder !== ""
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy && root.bridge.libraryFolder !== ""
                     view: root
                     nav: 4
                     onClicked: root.call("own", "POST", "/v1/library/own", { "work_id": root.bridge.workId, "title": root.bridge.workTitle() },
@@ -455,7 +449,9 @@ Item {
 
                 Lbl {
                     visible: root.estimate !== null
-                    text: root.estimate ? qsTrc("atelier", "Gerar todos os assuntos custa cerca de US$ %1.").arg(Number(root.estimate.usd).toFixed(2)) : ""
+                    text: root.estimate ? (root.estimate.usd !== null && root.estimate.usd !== undefined
+                                           ? qsTrc("atelier", "Gerar todos os assuntos custa cerca de US$ %1.").arg(Number(root.estimate.usd).toFixed(2).replace(".", ","))
+                                           : qsTrc("atelier", "Gerar todos os assuntos: custo desconhecido (o preço do modelo não está na tabela).")) : ""
                 }
 
                 Btn {
@@ -463,7 +459,7 @@ Item {
 
                     text: qsTrc("atelier", "Gerar ou atualizar todos")
                     accentButton: true
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                     view: root
                     nav: 30
                     onClicked: {
@@ -514,7 +510,7 @@ Item {
 
                             Btn {
                                 text: guide.modelData.existe ? qsTrc("atelier", "Atualizar") : qsTrc("atelier", "Gerar")
-                                enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                                enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                                 accessible.name: qsTrc("atelier", "Gerar o guia de %1").arg(guide.modelData.nome)
                                 view: root
                                 nav: 31 + guide.index * 2
@@ -630,7 +626,7 @@ Item {
                     Layout.fillWidth: true
 
                     text: qsTrc("atelier", "Sugerir regras")
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy && root.suggestTopic !== ""
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy && root.suggestTopic !== ""
                     view: root
                     nav: 81
                     onClicked: root.call("ruleSuggest", "POST", "/v1/library/rules/suggest", { "assunto": root.suggestTopic },
@@ -657,7 +653,7 @@ Item {
                     Layout.fillWidth: true
 
                     text: qsTrc("atelier", "Entender a regra")
-                    enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy && root.ruleText.trim() !== ""
+                    enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy && root.ruleText.trim() !== ""
                     view: root
                     nav: 83
                     onClicked: root.call("ruleInterpret", "POST", "/v1/library/rules/interpret", { "texto": root.ruleText },
@@ -915,7 +911,7 @@ Item {
 
                     Btn {
                         text: qsTrc("atelier", "Resumir com a IA")
-                        enabled: root.bridge && root.bridge.connected && !root.bridge.toolBusy
+                        enabled: root.bridge && root.bridge.connected && !root.bridge.workBusy
                         view: root
                         nav: 101
                         onClicked: root.call("tasteSummarize", "POST", "/v1/taste/summarize", {}, { "busy": true, "label": qsTrc("atelier", "Resumindo o seu gosto") })

@@ -12,7 +12,7 @@ import QtQuick.Layouts
 import Muse.Ui
 import Muse.UiComponents
 
-// Aba "Chat": histórico da conversa, alternância Orquestrar/Editar, caixa de pedido e gasto do mês.
+// Aba "Conversa": histórico da conversa, alternância Orquestrar/Editar, caixa de pedido e gasto do mês.
 Item {
     id: root
 
@@ -178,9 +178,10 @@ Item {
         FlatButton {
             Layout.fillWidth: true
 
-            text: root.bridge && root.bridge.busy ? qsTrc("atelier", "Cancelar") : qsTrc("atelier", "Enviar")
-            accentButton: root.bridge && !root.bridge.busy
-            enabled: root.bridge && (root.bridge.busy || root.bridge.connected)
+            text: root.bridge && root.bridge.busy ? qsTrc("atelier", "Cancelar")
+                  : (root.bridge && root.bridge.workBusy ? qsTrc("atelier", "Aguarde a outra ação terminar") : qsTrc("atelier", "Enviar"))
+            accentButton: root.bridge && !root.bridge.workBusy
+            enabled: root.bridge && (root.bridge.busy || (root.bridge.connected && !root.bridge.workBusy))
 
             navigation.panel: root.navigationPanel
             navigation.row: root.navigationRowStart + 2

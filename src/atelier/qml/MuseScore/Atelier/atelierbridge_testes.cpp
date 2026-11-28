@@ -63,6 +63,9 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
         if (testTab() >= 0) {
             emit tabRequested(testTab());   // deixa a aba pedida na tela (para a captura de tela)
         }
+        if (testMenu()) {
+            emit menuRequested();
+        }
         autotestLog(QStringLiteral("=== teste automatico terminou ==="));
         m_autotestTimer.stop();
         if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST_QUIT")) {
@@ -135,7 +138,7 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
                 + QString::number(m_marks.value("gap").toInt()));
             call(QStringLiteral("transition"), QStringLiteral("POST"), QStringLiteral("/v1/transition"),
                  { { "bridge_measures", 2 }, { "mode", "inserir" }, { "variantes", 2 }, { "techniques", QJsonArray() }, { "command", "" } },
-                 { { "busy", true }, { "label", "Ligando as seções" }, { "selection", "transition" }, { "context", true } });
+                 { { "busy", true }, { "label", "Ligando as seções" }, { "selection", "transition" }, { "context", true }, { "options", true } });
             break;
         case 3: {
             if (waitTool(QStringLiteral("transition"))) {
@@ -228,6 +231,70 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
             check(QStringLiteral("Rejeitar tira o compasso do fim"), static_cast<int>(score->nmeasures()) == m_autotestMemo.value("compassos0").toInt());
         } break;
         case 9:
+            // A partitura muda DEPOIS de as opções serem pedidas: escolher uma opção tem de ser recusado.
+            selectMeasures(notation, 2, 3);
+            break;
+        case 10:
+            markTransition(QStringLiteral("a"));
+            selectMeasures(notation, 4, 5);
+            break;
+        case 11:
+            markTransition(QStringLiteral("b"));
+            call(QStringLiteral("transition"), QStringLiteral("POST"), QStringLiteral("/v1/transition"),
+                 { { "bridge_measures", 2 }, { "mode", "inserir" }, { "variantes", 1 }, { "techniques", QJsonArray() }, { "command", "" } },
+                 { { "busy", true }, { "selection", "transition" }, { "context", true }, { "options", true } });
+            break;
+        case 12: {
+            if (waitTool(QStringLiteral("transition"))) {
+                return;
+            }
+            const QVariantList options = optionsOf(result(QStringLiteral("transition")).value("data"));
+            check(QStringLiteral("opcoes recebidas"), !options.isEmpty());
+            Score* s = notation->elements()->msScore();
+            std::vector<Note*> notes = notesOf(s->firstSegment(SegmentType::ChordRest), 0, s->nstaves() * VOICES);
+            if (!notes.empty()) {   // o compositor edita uma nota enquanto olhava as opções
+                notation->interaction()->select({ notes.front() });
+                notation->interaction()->movePitch(MoveDirection::Up, PitchMode::CHROMATIC);
+            }
+            const QString before = autotestSnapshot();
+            const bool applied = !options.isEmpty() && applyOption(options.first().toMap());
+            check(QStringLiteral("opcao pedida antes da edicao e recusada, em portugues"), !applied && autotestSnapshot() == before && m_explanation.contains(QStringLiteral("mudou")), m_explanation);
+            notation->interaction()->undo();   // desfaz a nota
+            m_autotestMemo[QStringLiteral("inicio2")] = autotestSnapshot();
+            // Proposta direta (receita) em andamento: o chat e as outras ações não podem entrar, e uma edição no meio recusa a resposta.
+            selectMeasures(notation, 0, 3);
+            call(QStringLiteral("recipeApply"), QStringLiteral("POST"), QStringLiteral("/v1/recipes/arpejos-de-harpa/apply"),
+                 { { "mode", "editar" }, { "parametros", QJsonObject() }, { "command", "" } },
+                 { { "busy", true }, { "label", "Aplicando a receita" }, { "selection", "range" }, { "context", true }, { "apply", "proposal" } });
+        } break;
+        case 13: {
+            check(QStringLiteral("durante a espera o painel esta ocupado (chat e ferramentas juntos)"), workBusy() && m_toolBusy);
+            setCommand(QStringLiteral("pedido do chat"));
+            sendSelection();
+            check(QStringLiteral("o chat nao envia enquanto uma ferramenta espera"), !m_busy && m_explanation.contains(QStringLiteral("outra ação")), m_explanation);
+            m_autotestMemo.remove(QStringLiteral("res:outra"));
+            callTool(QStringLiteral("outra"), QStringLiteral("GET"), QStringLiteral("/v1/lento?segundos=1"), {}, { { "busy", true } });
+            check(QStringLiteral("outra ferramenta longa tambem e recusada"), m_autotestMemo.contains(QStringLiteral("res:outra")) && !result(QStringLiteral("outra")).value("ok").toBool());
+            const bool optionApplied = applyOption(QVariantMap());
+            check(QStringLiteral("escolher opcao durante a espera e recusado"), !optionApplied);
+            Score* s = notation->elements()->msScore();
+            std::vector<Note*> notes = notesOf(s->firstSegment(SegmentType::ChordRest), 0, s->nstaves() * VOICES);
+            if (!notes.empty()) {   // edição no meio da espera
+                notation->interaction()->select({ notes.front() });
+                notation->interaction()->movePitch(MoveDirection::Up, PitchMode::CHROMATIC);
+            }
+        } break;
+        case 14: {
+            if (waitTool(QStringLiteral("recipeApply"))) {
+                return;
+            }
+            const QVariantMap r = result(QStringLiteral("recipeApply"));
+            check(QStringLiteral("resposta que chega depois de uma edicao nao e aplicada"), !r.value("ok").toBool() && !m_hasProposal && r.value("message").toString().contains(QStringLiteral("mudou")),
+                  r.value("message").toString().left(120));
+            notation->interaction()->undo();
+            check(QStringLiteral("a partitura ficou como antes (so a edicao do compositor, desfeita)"), autotestSnapshot() == m_autotestMemo.value("inicio2").toString(), autotestSnapshot());
+        } break;
+        case 15:
             finish();
             break;
         default: m_autotestTimer.stop(); break;
@@ -335,7 +402,7 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
             check(QStringLiteral("ha 2 compassos entre A e B"), m_marks.value("gap").toInt() == 2, QString::number(m_marks.value("gap").toInt()));
             call(QStringLiteral("transition"), QStringLiteral("POST"), QStringLiteral("/v1/transition"),
                  { { "bridge_measures", 2 }, { "mode", "preencher" }, { "variantes", 2 }, { "techniques", QJsonArray() }, { "command", "" } },
-                 { { "busy", true }, { "label", "Escrevendo a ponte" }, { "selection", "transition" }, { "context", true } });
+                 { { "busy", true }, { "label", "Escrevendo a ponte" }, { "selection", "transition" }, { "context", true }, { "options", true } });
             break;
         case 3: {
             if (waitTool(QStringLiteral("transition"))) {
@@ -389,7 +456,7 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
             selectMeasures(notation, 0, 3);
             call(QStringLiteral("reharmonize"), QStringLiteral("POST"), QStringLiteral("/v1/harmony/reharmonize"),
                  { { "estilo", "" }, { "tratamento", "" }, { "command", "" }, { "melody_part", "p0" }, { "variantes", 1 } },
-                 { { "busy", true }, { "selection", "range" }, { "context", true } });
+                 { { "busy", true }, { "selection", "range" }, { "context", true }, { "options", true } });
             break;
         case 7: {
             if (waitTool(QStringLiteral("reharmonize"))) {
@@ -465,7 +532,7 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
             selectMeasures(notation, 0, 3);
             call(QStringLiteral("counterpoint"), QStringLiteral("POST"), QStringLiteral("/v1/counterpoint"),
                  { { "kind", "contramelodia" }, { "instrument", "flute" }, { "target_part", "" }, { "details", "" }, { "command", "" }, { "variantes", 1 } },
-                 { { "busy", true }, { "selection", "range" }, { "context", true } });
+                 { { "busy", true }, { "selection", "range" }, { "context", true }, { "options", true } });
             break;
         case 14: {
             if (waitTool(QStringLiteral("counterpoint"))) {

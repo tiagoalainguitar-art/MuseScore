@@ -241,7 +241,7 @@ Item {
 
                         FlatButton {
                             visible: idea.modelData.media === "texto"
-                            text: qsTrc("atelier", "Mandar ao chat")
+                            text: qsTrc("atelier", "Mandar para a conversa")
                             minWidth: 0
 
                             navigation.panel: root.navigationPanel

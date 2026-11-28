@@ -28,6 +28,10 @@ qt_add_qml_module(atelier_qml
         Stepper.qml
         OptionsList.qml
         ComporView.qml
+        VersionsView.qml
+        HistoryView.qml
+        TabMenu.qml
+        SubNav.qml
         LibraryView.qml
         VoiceView.qml
         ReaperView.qml
