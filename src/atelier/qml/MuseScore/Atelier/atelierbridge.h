@@ -24,6 +24,7 @@
 #include "actions/iactionsdispatcher.h"
 #include "async/asyncable.h"
 #include "modularity/ioc.h"
+#include "ui/imainwindow.h"
 
 #include "context/iglobalcontext.h"
 #include "notation/iinstrumentsrepository.h"
@@ -78,10 +79,12 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     muse::ContextInject<notation::IInstrumentsRepository> instrumentsRepository = { this };
     muse::ContextInject<project::INotationWritersRegister> writers = { this };
     muse::ContextInject<muse::actions::IActionsDispatcher> dispatcher = { this };
+    muse::ContextInject<muse::ui::IMainWindow> mainWindow = { this };
     muse::GlobalInject<project::IProjectCreator> projectCreator;
 
 public:
     explicit AtelierBridge(QObject* parent = nullptr);
+    ~AtelierBridge() override;
 
     bool connected() const { return m_connected; }
     QString statusText() const;
@@ -201,7 +204,7 @@ private:
     // backup automático: "dispara e esquece" (erro vai para o registro, nunca para uma janela)
     void scheduleBackup(const QString& reason);       // adia para depois do que está acontecendo agora
     void backupBeforeClosing();
-    void finishBackup(bool ok, const QString& text);
+    void finishBackup(bool ok, const QString& text, const std::weak_ptr<project::INotationProject>& project);
     void backupNote(const QString& line);
 
     // teste automático (só com a variável de ambiente ATELIER_AUTOTEST; ver fork/LEIA-ME.md)

@@ -249,6 +249,14 @@ AtelierBridge::AtelierBridge(QObject* parent)
     }
 }
 
+AtelierBridge::~AtelierBridge()
+{
+    // Só para o teste automático: registra quando a ponte deixa de existir (o painel foi desmontado).
+    if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST") && !QCoreApplication::closingDown()) {
+        autotestLog(QStringLiteral("  [ponte destruida] com o programa ainda aberto"));
+    }
+}
+
 // ------------------------------------------------------------------ conexão
 
 QString AtelierBridge::statusText() const
@@ -1220,6 +1228,11 @@ void AtelierBridge::watchProject()
             }
         });
         project->saveComplited().onReceive(this, [this](const muse::io::path_t&, project::SaveMode mode) {
+            if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST") && qEnvironmentVariable("ATELIER_AUTOTEST_MODE") == QLatin1String("backup")) {
+                autotestLog(QStringLiteral("  [obra salva, aviso do MuseScore] modo=%1 (Save=%2 SaveAs=%3 AutoSave=%4)").arg(static_cast<int>(mode))
+                            .arg(static_cast<int>(project::SaveMode::Save)).arg(static_cast<int>(project::SaveMode::SaveAs))
+                            .arg(static_cast<int>(project::SaveMode::AutoSave)));
+            }
             // Só quando a pessoa salva: o salvamento automático não é um momento "final" da edição.
             if (mode == project::SaveMode::Save || mode == project::SaveMode::SaveAs) {
                 learningNote(QStringLiteral("obra salva"));
@@ -1278,19 +1291,21 @@ void AtelierBridge::backupBeforeClosing()
 bool AtelierBridge::eventFilter(QObject* watched, QEvent* event)
 {
     const QEvent::Type type = event->type();
-    if ((type == QEvent::Close && watched->isWindowType()) || type == QEvent::Quit) {
+    // Só a janela principal conta: fechar uma caixa de diálogo não é fechar a obra.
+    const bool mainWindowClosing = type == QEvent::Close && mainWindow() && watched == mainWindow()->qWindow();
+    if (mainWindowClosing || type == QEvent::Quit) {
         backupBeforeClosing();
     }
     return false;   // só observa: o fechamento segue o caminho normal do MuseScore
 }
 
-void AtelierBridge::finishBackup(bool ok, const QString& text)
+void AtelierBridge::finishBackup(bool ok, const QString& text, const std::weak_ptr<project::INotationProject>& project)
 {
     m_backupRunning = false;
     if (ok) {
         ++m_backupsDone;
-    } else {
-        m_backupDirty = true;   // a próxima volta do relógio tenta de novo
+    } else if (project.lock() && project.lock() == globalContext()->currentProject()) {
+        m_backupDirty = true;   // a próxima volta do relógio tenta de novo (só se a obra ainda é a mesma: a marca não vaza para a próxima)
     }
     backupNote(text);
 
@@ -1314,10 +1329,6 @@ void AtelierBridge::backupNow(const QString& reason)
     if (!project || !master || m_workId.isEmpty()) {
         return;   // nenhuma obra aberta
     }
-    if (project->path().empty()) {
-        backupNote(QStringLiteral("obra ainda sem arquivo: backup adiado até ela ser salva pela primeira vez"));
-        return;   // writeToDevice precisa do caminho da obra; sem ele não há backup (nem erro)
-    }
 
     QString title = master->notation()->workTitle().trimmed();
     if (title.isEmpty()) {
@@ -1331,38 +1342,53 @@ void AtelierBridge::backupNow(const QString& reason)
             [this, weakProject](int status, const QJsonDocument& json) {
         const QString path = json.object().value(QStringLiteral("path")).toString();
         if (status != 200 || path.isEmpty()) {
-            finishBackup(false, QStringLiteral("backup nao feito: ") + apiError(status, json));
+            finishBackup(false, QStringLiteral("backup nao feito: ") + apiError(status, json), weakProject);
             return;
         }
         // A resposta pode demorar: confere de novo que a obra continua aberta e que o programa não está fechando.
         project::INotationProjectPtr project = weakProject.lock();
         if (QCoreApplication::closingDown() || !project || project != globalContext()->currentProject()) {
             QFile::remove(path);
-            finishBackup(false, QStringLiteral("backup nao feito: a obra foi fechada antes da gravacao"));
+            finishBackup(false, QStringLiteral("backup nao feito: a obra foi fechada antes da gravacao"), weakProject);
             return;
         }
 
-        QFile file(path);
-        bool written = file.open(QIODevice::WriteOnly | QIODevice::Truncate);
-        QString failure = QStringLiteral("nao consegui abrir o arquivo do backup");
-        if (written) {
-            const muse::Ret ret = project->writeToDevice(&file);
-            written = ret.success() && file.flush() && file.error() == QFileDevice::NoError;
-            failure = ret.success() ? QStringLiteral("nao consegui gravar o arquivo do backup") : QString::fromStdString(ret.toString());
-            file.close();
+        bool written = false;
+        QString failure;
+        // ATELIER_AUTOTEST_SAVEROUTE (só para o teste): usa o caminho do `save` mesmo com a obra tendo caminho, porque o
+        // MuseScore não deixa uma obra aberta sem caminho (a obra nova usa o título como caminho) para exercitar esta via.
+        if (project->path().empty() || qEnvironmentVariableIsSet("ATELIER_AUTOTEST_SAVEROUTE")) {
+            // Obra nova, ainda sem arquivo: writeToDevice não serve (precisa do caminho da obra). `save` com um caminho
+            // explícito e o modo AutoSave (o mesmo que o salvamento automático do MuseScore usa para obras novas) grava
+            // só neste caminho: não chama markAsSaved (o caminho, o "modificada" e a pilha de desfazer ficam como estão),
+            // nem entra nos arquivos recentes, e o aviso de "obra salva" que a ponte ouve vem como AutoSave, que ela ignora.
+            // Barras normais: o nome do arquivo principal dentro do .mscz sai do último componente do caminho.
+            const muse::Ret ret = project->save(muse::io::path_t(QDir::fromNativeSeparators(path)), project::SaveMode::AutoSave, false);
+            written = ret.success();
+            failure = QString::fromStdString(ret.toString());
+        } else {
+            QFile file(path);
+            written = file.open(QIODevice::WriteOnly | QIODevice::Truncate);
+            failure = QStringLiteral("nao consegui abrir o arquivo do backup");
+            if (written) {
+                const muse::Ret ret = project->writeToDevice(&file);
+                written = ret.success() && file.flush() && file.error() == QFileDevice::NoError;
+                failure = ret.success() ? QStringLiteral("nao consegui gravar o arquivo do backup") : QString::fromStdString(ret.toString());
+                file.close();
+            }
         }
         if (!written) {
             QFile::remove(path);
-            finishBackup(false, QStringLiteral("backup nao feito: ") + failure);
+            finishBackup(false, QStringLiteral("backup nao feito: ") + failure, weakProject);
             return;
         }
 
         const QString name = QFileInfo(path).fileName();
-        callApi("POST", QStringLiteral("/v1/backup/commit"), jsonOf({ { "path", path } }), [this, name](int status, const QJsonDocument& json) {
+        callApi("POST", QStringLiteral("/v1/backup/commit"), jsonOf({ { "path", path } }), [this, name, weakProject](int status, const QJsonDocument& json) {
             if (status == 200) {
-                finishBackup(true, QStringLiteral("backup feito: ") + name);
+                finishBackup(true, QStringLiteral("backup feito: ") + name, weakProject);
             } else {
-                finishBackup(false, QStringLiteral("backup nao confirmado: ") + apiError(status, json));
+                finishBackup(false, QStringLiteral("backup nao confirmado: ") + apiError(status, json), weakProject);
             }
         });
     });
@@ -2160,6 +2186,8 @@ void AtelierBridge::autotestBackupStep(const INotationPtr& notation)
     const auto state = [&]() {
         return QStringLiteral("modificada=") + yesNo(project && project->needSave().val)
                + QStringLiteral(" caminho=") + (project ? project->path().toQString() : QString())
+               + QStringLiteral(" nova=") + yesNo(project && project->isNewlyCreated())
+               + QStringLiteral(" painelVisivel=") + yesNo(parent() && parent()->property("visible").toBool())
                + QStringLiteral(" indiceDesfazer=") + QString::number(notation->undoStack()->currentStateIndex());
     };
     const auto listBackups = [this](const QString& label) {
@@ -2190,6 +2218,11 @@ void AtelierBridge::autotestBackupStep(const INotationPtr& notation)
 
     switch (m_autotestStep++) {
     case 0: {
+        if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST_HIDEPANEL")) {
+            // Esconde o painel do Atelier (View > Atelier): a ponte, o relógio e o gancho de fechar têm de continuar vivos.
+            autotestLog(QStringLiteral("B0 painel antes: visivel=") + yesNo(parent() && parent()->property("visible").toBool()));
+            dispatcher()->dispatch("toggle-atelier-panel");
+        }
         // Título com acento, barra e aspas: o nome do arquivo do backup tem de ser válido no Windows.
         if (MasterScore* masterScore = globalContext()->currentMasterNotation() ? globalContext()->currentMasterNotation()->masterScore() : nullptr) {
             masterScore->setMetaTag(u"workTitle", u"Sinfonia nº 1 / Ária: \"teste\"");
