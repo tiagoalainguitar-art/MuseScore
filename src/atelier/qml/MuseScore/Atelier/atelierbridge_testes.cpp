@@ -63,6 +63,9 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
         if (testTab() >= 0) {
             emit tabRequested(testTab());   // deixa a aba pedida na tela (para a captura de tela)
         }
+        if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST_ABA2")) {
+            emit tabRequested(qEnvironmentVariableIntValue("ATELIER_AUTOTEST_ABA2"));   // troca de aba depois do roteiro (captura de tela)
+        }
         if (testMenu()) {
             emit menuRequested();
         }
@@ -311,6 +314,10 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
             log(QStringLiteral("F0 inicio: tempo limite das acoes longas=") + QString::number(TOOL_TIMEOUT_MS / 1000) + QStringLiteral(" s, do pedido do chat=")
                 + QString::number(PROPOSAL_TIMEOUT_MS / 1000) + QStringLiteral(" s"));
             check(QStringLiteral("os tempos limite passam de 90 s"), TOOL_TIMEOUT_MS > 90000 && PROPOSAL_TIMEOUT_MS > 90000);
+            connect(this, &AtelierBridge::workBusyChanged, this, [this]() {   // o QML só sabe do que o sinal avisa
+                m_autotestMemo[QStringLiteral("avisos")] = m_autotestMemo.value("avisos").toInt() + 1;
+                m_autotestMemo[QStringLiteral("ultimo")] = workBusy();
+            });
             call(QStringLiteral("lento"), QStringLiteral("GET"), QStringLiteral("/v1/lento?segundos=30"), {},
                  { { "busy", true }, { "label", "Esperando o cérebro" } });
             break;
@@ -337,6 +344,8 @@ void AtelierBridge::autotestFerramentasStep(const INotationPtr& notation)
                 return;
             }
             const QVariantMap r = result(QStringLiteral("lento"));
+            check(QStringLiteral("o QML foi avisado ao ligar e ao desligar o 'ocupado'"), m_autotestMemo.value("avisos").toInt() >= 2 && !m_autotestMemo.value("ultimo").toBool(),
+                  QString::number(m_autotestMemo.value("avisos").toInt()));
             check(QStringLiteral("Cancelar para de esperar"), !r.value("ok").toBool() && !m_toolBusy && r.value("message").toString().startsWith(QStringLiteral("Cancelado")),
                   r.value("message").toString());
             call(QStringLiteral("lento2"), QStringLiteral("GET"), QStringLiteral("/v1/lento?segundos=6"), {},

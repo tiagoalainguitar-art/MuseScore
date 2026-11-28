@@ -404,7 +404,6 @@ QJsonObject AtelierBridge::transitionSelection(const INotationPtr& notation, QSt
 
 void AtelierBridge::setToolBusy(bool busy, const QString& label)
 {
-    const bool wasBusy = workBusy();
     if (busy) {
         m_toolSeconds = 0;
         m_toolTimer.start(1000);
@@ -417,7 +416,14 @@ void AtelierBridge::setToolBusy(bool busy, const QString& label)
         emit toolBusyChanged();
         emit toolSecondsChanged();
     }
-    if (wasBusy != workBusy()) {
+    syncWorkBusy();
+}
+
+void AtelierBridge::syncWorkBusy()
+{
+    // Quem muda m_toolReply ou m_jobWatching nem sempre passa por aqui antes: compara com o que o QML viu da última vez.
+    if (m_workBusyShown != workBusy()) {
+        m_workBusyShown = workBusy();
         emit workBusyChanged();
     }
 }
@@ -872,6 +878,7 @@ void AtelierBridge::pollLibraryJob()
             m_toolLabel += QStringLiteral(" · ") + current;
         }
         emit toolBusyChanged();
+        emit workBusyChanged();   // workLabel muda junto
         if (job.value(QStringLiteral("rodando")).toBool()) {
             return;
         }

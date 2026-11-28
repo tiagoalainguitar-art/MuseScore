@@ -88,6 +88,8 @@ Item {
         property int step: 0
         property int warmUp: 0   // o roteiro só começa depois de uns 18 s (o painel e a partitura precisam estar prontos)
         property int ticks: 0
+        property string probe: ""
+        property bool checkHidden: false
         property string waiting: ""
         property var hit: ({ "key": "", "ok": false, "data": null, "message": "" })   // a resposta que se esperava
 
@@ -108,6 +110,10 @@ Item {
                 return
             }
             if (qmlTest.waiting !== "") {
+                if (qmlTest.probe !== "") {   // a faixa "Processando… / Cancelar" tem de estar na tela enquanto se espera
+                    qmlTest.note(workStrip.visible && atelierBridge.workBusy, "A faixa Processando/Cancelar aparece durante: " + qmlTest.probe, String(atelierBridge.workLabel))
+                    qmlTest.probe = ""
+                }
                 if (++qmlTest.ticks < 100) {
                     return
                 }
@@ -115,6 +121,10 @@ Item {
                 qmlTest.waiting = ""
             }
             const last = qmlTest.hit
+            if (qmlTest.step > 0 && qmlTest.checkHidden) {
+                qmlTest.checkHidden = false
+                qmlTest.note(!workStrip.visible && !atelierBridge.workBusy, "A faixa some quando a espera termina")
+            }
             switch (qmlTest.step++) {
             case 0:
                 atelierBridge.autotestNote("Q0 inicio pela tela")
@@ -150,6 +160,8 @@ Item {
                 qmlTest.note(last.ok && last.data.resultados.length > 0 && libraryView.results !== null, "Biblioteca: procurar, pela função da tela", String(last.message))
                 atelierBridge.selectMeasuresByNumber(1, 4)
                 comporView.runAnalyze()
+                qmlTest.probe = "uma ferramenta (analisar)"
+                qmlTest.checkHidden = true
                 qmlTest.wait("analyze")
                 break
             case 6:
@@ -193,6 +205,13 @@ Item {
                 break
             case 11:
                 qmlTest.note(last.ok, "Reaper: exportar com os marcadores, pela tela", String(last.message))
+                atelierBridge.startJob("/v1/library/guide/generate", { "assuntos": ["cordas"] })
+                qmlTest.probe = "uma tarefa da biblioteca (gerar o guia)"
+                qmlTest.checkHidden = true
+                qmlTest.wait("job")
+                break
+            case 12:
+                qmlTest.note(last.ok, "Biblioteca: gerar o guia, pela tela", String(last.message))
                 atelierBridge.autotestNote("=== teste automatico terminou ===")
                 qmlTest.finished = true
                 break
@@ -458,6 +477,8 @@ Item {
         // O que o Atelier está fazendo (o chat ou uma ação de qualquer aba): o tempo passa e dá para parar de esperar. Enquanto
         // isso nenhum botão de pedido funciona, para duas propostas não se atropelarem.
         RowLayout {
+            id: workStrip
+
             Layout.fillWidth: true
             spacing: 8
 

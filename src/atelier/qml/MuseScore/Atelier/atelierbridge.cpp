@@ -200,7 +200,6 @@ void AtelierBridge::setBusy(bool busy)
     if (m_busy == busy) {
         return;
     }
-    const bool wasBusy = workBusy();
     m_busy = busy;
     if (busy) {
         m_toolSeconds = 0;
@@ -210,10 +209,8 @@ void AtelierBridge::setBusy(bool busy)
     }
     emit busyChanged();
     emit messagesChanged();   // o pedido ainda sem resposta aparece (ou some) do chat
-    if (wasBusy != workBusy()) {
-        emit workBusyChanged();
-        emit toolSecondsChanged();
-    }
+    emit toolSecondsChanged();
+    syncWorkBusy();
 }
 
 void AtelierBridge::setHasProposal(bool has)

@@ -164,6 +164,7 @@ public:
     QVariantList partItems() const { return m_partItems; }
     bool toolBusy() const { return m_toolBusy; }
     bool workBusy() const { return m_busy || m_toolBusy || m_toolReply || m_jobWatching; }
+    void syncWorkBusy();   // emite workBusyChanged se o estado "ocupado" (chat, ferramenta ou tarefa) mudou desde a última vez
     QString workLabel() const { return m_busy ? tr("Pedido do chat") : m_toolLabel; }
     QString toolLabel() const { return m_toolLabel; }
     int toolSeconds() const { return m_toolSeconds; }
@@ -485,6 +486,7 @@ private:
     // ferramentas
     QPointer<QNetworkReply> m_toolReply;     // a ação longa em andamento (só uma por vez)
     bool m_toolBusy = false;
+    bool m_workBusyShown = false;            // o último valor de workBusy() que o QML recebeu
     bool m_toolCancelled = false;
     QString m_toolLabel;
     int m_toolSeconds = 0;
