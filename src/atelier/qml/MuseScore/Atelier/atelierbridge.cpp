@@ -5,6 +5,8 @@
  */
 #include "atelierbridge.h"
 
+#include <algorithm>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -13,14 +15,17 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QTemporaryFile>
 #include <QUrl>
+#include <QUuid>
 
 #include "draw/types/color.h"
 #include "io/buffer.h"
 
 #include "engraving/dom/chord.h"
 #include "engraving/dom/engravingitem.h"
+#include "engraving/dom/masterscore.h"
 #include "engraving/dom/measure.h"
 #include "engraving/dom/note.h"
 #include "engraving/dom/part.h"
@@ -48,6 +53,22 @@ namespace {
 const muse::draw::Color PROPOSAL_COLOR(0xC0, 0x39, 0x2B);
 
 const QString SELECT_MESSAGE = QObject::tr("Selecione pelo menos um compasso com notas.");
+
+//! A etiqueta, dentro do arquivo da obra, que guarda a identidade do caderno.
+const muse::String WORK_ID_TAG = u"atelierId";
+const QString MODE_ORCHESTRATE = QStringLiteral("orquestrar");
+const QString MODE_EDIT = QStringLiteral("editar");
+const char* const SETTINGS_FORMATION = "atelier/formation";
+
+QString encoded(const QString& text)
+{
+    return QString::fromLatin1(QUrl::toPercentEncoding(text));
+}
+
+QJsonDocument jsonOf(const QJsonObject& object)
+{
+    return QJsonDocument(object);
+}
 
 //! O número que o exportador de MusicXML dá a cada compasso (a mesma conta que ele faz).
 //! 0 = compasso de anacruse, -1 = outro compasso irregular.
@@ -109,6 +130,10 @@ AtelierBridge::AtelierBridge(QObject* parent)
 
     QTimer::singleShot(0, this, &AtelierBridge::refreshHealth);
 
+    loadStoredFormation();
+    globalContext()->currentMasterNotationChanged().onNotify(this, [this]() { updateWork(); });
+    updateWork();
+
     globalContext()->currentNotationChanged().onNotify(this, [this]() {
         if (m_hasProposal && m_proposalNotation.lock() != globalContext()->currentNotation()) {
             forgetProposal();   // trocou de partitura: a proposta continua lá, mas deixa de ser acompanhada
@@ -148,9 +173,18 @@ void AtelierBridge::setConnected(bool connected, const QString& model)
     if (m_connected == connected && m_model == model) {
         return;
     }
+    const bool justConnected = connected && !m_connected;
     m_connected = connected;
     m_model = model;
     emit connectedChanged();
+
+    if (justConnected) {
+        // O cérebro acabou de aparecer: busca o que depende dele.
+        loadInstruments();
+        loadSavedFormations();
+        refreshUsage();
+        reloadNotebook();
+    }
 }
 
 void AtelierBridge::setExplanation(const QString& text)
@@ -169,6 +203,7 @@ void AtelierBridge::setBusy(bool busy)
     }
     m_busy = busy;
     emit busyChanged();
+    emit messagesChanged();   // o pedido ainda sem resposta aparece (ou some) do chat
 }
 
 void AtelierBridge::setHasProposal(bool has)
@@ -182,6 +217,7 @@ void AtelierBridge::setHasProposal(bool has)
 
 void AtelierBridge::refreshHealth()
 {
+    updateWorkSaved();
     if (m_healthRequestRunning) {
         return;
     }
@@ -305,9 +341,21 @@ QJsonObject AtelierBridge::buildRequest(const INotationPtr& notation, QString& e
     contextJson["key"] = QString();
     contextJson["time_signature"] = QStringLiteral("%1/%2").arg(ts.numerator()).arg(ts.denominator());
 
+    contextJson["work_id"] = m_workId;
+    // A formação escolhida só vale ao orquestrar; vazia, valem as pautas que já existem.
+    QJsonArray formationJson;
+    if (m_mode == MODE_ORCHESTRATE) {
+        for (const QVariant& item : formation()) {
+            const QVariantMap map = item.toMap();
+            formationJson.append(QJsonObject { { "instrument", map.value("instrument").toString() },
+                                               { "count", map.value("count").toInt() } });
+        }
+    }
+    contextJson["formation"] = formationJson;
+
     QJsonObject body;
     body["command"] = m_command.trimmed();
-    body["funcao"] = QStringLiteral("orquestrar");
+    body["mode"] = m_mode;   // sem "funcao": o cérebro escolhe a certa para cada modo
     body["selection"] = selectionJson;
     body["context"] = contextJson;
     return body;
@@ -347,6 +395,7 @@ void AtelierBridge::sendSelection()
 
     m_cancelRequested = false;
     m_proposalNotation = notation;
+    m_pendingCommand = m_command.trimmed();
     setBusy(true);
     setExplanation(tr("Pedindo ao cérebro... pode levar alguns minutos. Você pode cancelar."));
 
@@ -368,7 +417,9 @@ void AtelierBridge::onProposalFinished(QNetworkReply* reply)
 {
     reply->deleteLater();
     m_proposalReply = nullptr;
+    m_pendingCommand.clear();
     setBusy(false);
+    refreshUsage();
 
     if (m_cancelRequested) {
         m_proposalNotation.reset();
@@ -398,6 +449,12 @@ void AtelierBridge::onProposalFinished(QNetworkReply* reply)
         return;
     }
 
+    // O cérebro já guardou o pedido e a explicação no caderno da obra: só precisa reler.
+    m_lastProposalId = json.value(QStringLiteral("proposal_id")).toString();
+    m_lastExplanation = json.value(QStringLiteral("explanation")).toString().trimmed();
+    noteNotebookWrite();
+    reloadNotebook();
+
     INotationPtr notation = m_proposalNotation.lock();
     if (!notation || notation != globalContext()->currentNotation()) {
         m_proposalNotation.reset();
@@ -413,6 +470,7 @@ void AtelierBridge::onProposalFinished(QNetworkReply* reply)
     }
     // Tira a seleção para o vermelho da proposta aparecer (notas selecionadas ficam azuis).
     notation->interaction()->clearSelection();
+    setCommand(QString());
 
     // Texto do painel: explicação, referências e avisos.
     QString text = json.value(QStringLiteral("explanation")).toString().trimmed();
@@ -742,6 +800,500 @@ void AtelierBridge::onUndoStackChanged()
     setExplanation(m_explanation + tr("\n\n(A proposta foi aceita porque você editou a partitura.)"));
 }
 
+// ------------------------------------------------------------------ conversa com o cérebro (caderno, formações, gasto)
+
+void AtelierBridge::callApi(const QByteArray& verb, const QString& path, const QJsonDocument& body, ApiCallback done)
+{
+    QNetworkRequest request(QUrl(m_brainUrl + path));
+    request.setTransferTimeout(API_TIMEOUT_MS);
+
+    QNetworkReply* reply = nullptr;
+    if (verb == "GET") {
+        reply = m_network.get(request);
+    } else if (verb == "DELETE") {
+        reply = m_network.deleteResource(request);
+    } else {
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        const QByteArray data = body.toJson(QJsonDocument::Compact);
+        reply = verb == "PUT" ? m_network.put(request, data) : m_network.post(request, data);
+    }
+
+    connect(reply, &QNetworkReply::finished, this, [reply, done]() {
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        done(status, QJsonDocument::fromJson(reply->readAll()));
+    });
+}
+
+QString AtelierBridge::apiError(int status, const QJsonDocument& json)
+{
+    if (status == 0) {
+        return tr("Não consegui falar com o cérebro. Abra o Atelier pelo atalho que liga o cérebro.");
+    }
+    const QString message = json.object().value(QStringLiteral("erro")).toString();
+    return message.isEmpty() ? tr("O cérebro respondeu com erro (%1).").arg(status) : message;
+}
+
+// ------------------------------------------------------------------ obra e caderno
+
+void AtelierBridge::updateWork()
+{
+    QString id;
+    bool created = false;
+
+    notation::IMasterNotationPtr master = globalContext()->currentMasterNotation();
+    MasterScore* masterScore = master ? master->masterScore() : nullptr;
+    if (masterScore) {
+        // A identidade da obra mora dentro do arquivo (etiqueta da partitura): sobrevive a renomear e mover.
+        id = masterScore->metaTag(WORK_ID_TAG).toQString();
+        if (id.isEmpty()) {
+            id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            masterScore->setMetaTag(WORK_ID_TAG, muse::String::fromQString(id));
+            created = true;
+        }
+    }
+
+    updateWorkSaved();
+    if (id == m_workId) {
+        return;
+    }
+
+    m_workId = id;
+    m_workIdUnpersisted = created;
+    m_messages.clear();
+    m_decisions.clear();
+    setNotebookNotice(QString());
+    emit workIdChanged();
+    emit messagesChanged();
+    emit decisionsChanged();
+    reloadNotebook();
+}
+
+void AtelierBridge::updateWorkSaved()
+{
+    // Obra que ainda não tem arquivo (nova ou importada): o caderno funciona, mas só vale se ela for salva.
+    project::INotationProjectPtr project = globalContext()->currentProject();
+    const bool saved = !project || (!project->path().empty() && !project->isNewlyCreated());
+    if (saved != m_workSaved) {
+        m_workSaved = saved;
+        emit workSavedChanged();
+    }
+}
+
+void AtelierBridge::setNotebookNotice(const QString& text)
+{
+    if (m_notebookNotice == text) {
+        return;
+    }
+    m_notebookNotice = text;
+    emit notebookNoticeChanged();
+}
+
+void AtelierBridge::noteNotebookWrite()
+{
+    // O id foi criado agora e só existe na memória: marca a obra como alterada para o MuseScore
+    // oferecer salvar (é o arquivo que guarda o id).
+    if (!m_workIdUnpersisted) {
+        return;
+    }
+    m_workIdUnpersisted = false;
+    project::INotationProjectPtr project = globalContext()->currentProject();
+    if (project) {
+        project->markAsUnsaved();
+    }
+}
+
+QVariantList AtelierBridge::messages() const
+{
+    QVariantList list = m_messages;
+    if (m_busy && !m_pendingCommand.isEmpty()) {
+        list.append(QVariantMap { { "role", "tiago" }, { "text", m_pendingCommand }, { "pending", true } });
+    }
+    return list;
+}
+
+void AtelierBridge::reloadNotebook()
+{
+    if (m_workId.isEmpty()) {
+        return;
+    }
+    const QString work = m_workId;
+    callApi("GET", QStringLiteral("/v1/notebook?work=") + encoded(work), QJsonDocument(), [this, work](int status, const QJsonDocument& json) {
+        if (work != m_workId) {
+            return;   // trocou de obra enquanto o cérebro respondia
+        }
+        if (status != 200) {
+            if (status != 0) {
+                setNotebookNotice(apiError(status, json));
+            }
+            return;
+        }
+        setNotebookNotice(QString());
+
+        const QJsonObject notebook = json.object();
+        m_messages.clear();
+        bool lastFound = m_lastProposalId.isEmpty();
+        for (const QJsonValue& value : notebook.value(QStringLiteral("messages")).toArray()) {
+            const QJsonObject m = value.toObject();
+            const QString proposalId = m.value(QStringLiteral("proposal_id")).toString();
+            lastFound = lastFound || proposalId == m_lastProposalId;
+            m_messages.append(QVariantMap { { "id", m.value(QStringLiteral("id")).toString() },
+                                            { "role", m.value(QStringLiteral("role")).toString() },
+                                            { "text", m.value(QStringLiteral("text")).toString() },
+                                            { "created", m.value(QStringLiteral("created")).toString() },
+                                            { "proposal_id", proposalId } });
+        }
+        m_decisions.clear();
+        for (const QJsonValue& value : notebook.value(QStringLiteral("decisions")).toArray()) {
+            const QJsonObject d = value.toObject();
+            m_decisions.append(QVariantMap { { "id", d.value(QStringLiteral("id")).toString() },
+                                             { "text", d.value(QStringLiteral("text")).toString() },
+                                             { "created", d.value(QStringLiteral("created")).toString() } });
+        }
+        emit messagesChanged();
+        emit decisionsChanged();
+
+        // A explicação da IA já está no histórico do chat: o painel de avisos fica só com o resto.
+        if (!m_lastProposalId.isEmpty() && lastFound && !m_lastExplanation.isEmpty() && m_explanation.startsWith(m_lastExplanation)) {
+            const QString rest = m_explanation.mid(m_lastExplanation.size()).trimmed();
+            setExplanation(rest.isEmpty() ? tr("Proposta aplicada em vermelho.") : tr("Proposta aplicada em vermelho.\n\n") + rest);
+        }
+        m_lastProposalId.clear();
+    });
+}
+
+void AtelierBridge::loadWork()
+{
+    updateWork();
+    reloadNotebook();
+}
+
+void AtelierBridge::addDecision(const QString& text)
+{
+    const QString decision = text.trimmed();
+    if (m_workId.isEmpty()) {
+        setNotebookNotice(tr("Abra uma partitura primeiro."));
+        return;
+    }
+    if (decision.isEmpty()) {
+        setNotebookNotice(tr("Escreva a decisão antes de adicionar."));
+        return;
+    }
+    const QString work = m_workId;
+    callApi("POST", QStringLiteral("/v1/notebook/decisions"), jsonOf({ { "work", work }, { "text", decision } }),
+            [this, work](int status, const QJsonDocument& json) {
+        if (work != m_workId) {
+            return;
+        }
+        if (status != 200) {
+            setNotebookNotice(apiError(status, json));
+            return;
+        }
+        noteNotebookWrite();
+        reloadNotebook();
+    });
+}
+
+void AtelierBridge::removeDecision(const QString& id)
+{
+    if (m_workId.isEmpty() || id.isEmpty()) {
+        return;
+    }
+    const QString work = m_workId;
+    callApi("DELETE", QStringLiteral("/v1/notebook/decisions/") + encoded(id) + QStringLiteral("?work=") + encoded(work), QJsonDocument(),
+            [this, work](int status, const QJsonDocument& json) {
+        if (work != m_workId) {
+            return;
+        }
+        if (status != 200) {
+            setNotebookNotice(apiError(status, json));
+            return;
+        }
+        reloadNotebook();
+    });
+}
+
+// ------------------------------------------------------------------ modo, instrumentos, formação e gasto
+
+void AtelierBridge::setMode(const QString& mode)
+{
+    if ((mode != MODE_ORCHESTRATE && mode != MODE_EDIT) || m_mode == mode) {
+        return;
+    }
+    m_mode = mode;
+    emit modeChanged();
+}
+
+void AtelierBridge::refreshUsage()
+{
+    callApi("GET", QStringLiteral("/v1/usage"), QJsonDocument(), [this](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            return;
+        }
+        const QString spend = QString::number(json.object().value(QStringLiteral("month_usd")).toDouble(), 'f', 2).replace(QLatin1Char('.'), QLatin1Char(','));
+        if (spend != m_monthSpend) {
+            m_monthSpend = spend;
+            emit monthSpendChanged();
+        }
+    });
+}
+
+void AtelierBridge::loadInstruments()
+{
+    callApi("GET", QStringLiteral("/v1/instruments"), QJsonDocument(), [this](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            return;
+        }
+
+        struct Family {
+            const char* id;
+            QString name;
+        };
+        const std::vector<Family> families = {
+            { "cordas", tr("Cordas") }, { "madeiras", tr("Madeiras") }, { "metais", tr("Metais") },
+            { "percussao", tr("Percussão") }, { "teclas", tr("Teclas") }, { "harpa", tr("Harpa") },
+        };
+        const auto familyIndex = [&families](const QString& id) {
+            for (size_t i = 0; i < families.size(); ++i) {
+                if (id == QLatin1String(families[i].id)) {
+                    return static_cast<int>(i);
+                }
+            }
+            return static_cast<int>(families.size());
+        };
+
+        std::vector<QJsonObject> items;
+        for (const QJsonValue& value : json.array()) {
+            items.push_back(value.toObject());
+        }
+        std::stable_sort(items.begin(), items.end(), [&familyIndex](const QJsonObject& a, const QJsonObject& b) {
+            return familyIndex(a.value(QStringLiteral("family")).toString()) < familyIndex(b.value(QStringLiteral("family")).toString());
+        });
+
+        m_instruments.clear();
+        QString previousFamily;
+        for (const QJsonObject& item : items) {
+            const QString family = item.value(QStringLiteral("family")).toString();
+            const int index = familyIndex(family);
+            m_instruments.append(QVariantMap { { "id", item.value(QStringLiteral("id")).toString() },
+                                               { "name", item.value(QStringLiteral("name_pt")).toString() },
+                                               { "family", family },
+                                               { "familyName", index < static_cast<int>(families.size()) ? families[index].name : family },
+                                               { "firstOfFamily", family != previousFamily } });
+            previousFamily = family;
+        }
+
+        // Esquece instrumentos guardados que o cérebro não conhece mais.
+        for (auto it = m_counts.begin(); it != m_counts.end();) {
+            const QString id = it.key();
+            const bool known = std::any_of(m_instruments.begin(), m_instruments.end(),
+                                           [&id](const QVariant& v) { return v.toMap().value("id").toString() == id; });
+            it = known ? std::next(it) : m_counts.erase(it);
+        }
+        emit instrumentsChanged();
+        emit formationChanged();
+    });
+}
+
+QString AtelierBridge::instrumentName(const QString& id) const
+{
+    for (const QVariant& v : m_instruments) {
+        const QVariantMap map = v.toMap();
+        if (map.value("id").toString() == id) {
+            return map.value("name").toString();
+        }
+    }
+    return id;
+}
+
+QVariantList AtelierBridge::formation() const
+{
+    QVariantList list;
+    QStringList seen;
+    const auto add = [&](const QString& id) {
+        const int count = m_counts.value(id);
+        if (count > 0 && !seen.contains(id)) {
+            seen.append(id);
+            list.append(QVariantMap { { "instrument", id }, { "count", count }, { "name", instrumentName(id) } });
+        }
+    };
+    for (const QVariant& v : m_instruments) {
+        add(v.toMap().value("id").toString());
+    }
+    for (auto it = m_counts.cbegin(); it != m_counts.cend(); ++it) {
+        add(it.key());
+    }
+    return list;
+}
+
+void AtelierBridge::setFormation(const QVariantList& items)
+{
+    m_counts.clear();
+    for (const QVariant& v : items) {
+        const QVariantMap map = v.toMap();
+        const QString id = map.value("instrument").toString();
+        const int count = std::clamp(map.value("count").toInt(), 0, MAX_INSTRUMENT_COUNT);
+        if (!id.isEmpty() && count > 0) {
+            m_counts[id] = count;
+        }
+    }
+    storeFormation();
+    emit formationChanged();
+}
+
+QString AtelierBridge::formationSummary() const
+{
+    const QVariantList chosen = formation();
+    if (chosen.isEmpty()) {
+        return tr("Formação: nenhuma — usa as pautas que já existem");
+    }
+    QStringList parts;
+    for (const QVariant& v : chosen) {
+        const QVariantMap map = v.toMap();
+        parts.append(QStringLiteral("%1 × %2").arg(map.value("count").toInt()).arg(map.value("name").toString()));
+    }
+    return tr("Formação: %1").arg(parts.join(QStringLiteral(", ")));
+}
+
+int AtelierBridge::formationCount(const QString& instrumentId) const
+{
+    return m_counts.value(instrumentId);
+}
+
+void AtelierBridge::adjustFormation(const QString& instrumentId, int delta)
+{
+    const int count = std::clamp(m_counts.value(instrumentId) + delta, 0, MAX_INSTRUMENT_COUNT);
+    if (count == m_counts.value(instrumentId)) {
+        return;
+    }
+    if (count == 0) {
+        m_counts.remove(instrumentId);
+    } else {
+        m_counts[instrumentId] = count;
+    }
+    storeFormation();
+    emit formationChanged();
+}
+
+void AtelierBridge::clearFormation()
+{
+    m_counts.clear();
+    storeFormation();
+    emit formationChanged();
+}
+
+void AtelierBridge::loadStoredFormation()
+{
+    // A última formação escolhida volta quando o programa é aberto de novo.
+    QSettings settings;
+    const QJsonArray stored = QJsonDocument::fromJson(settings.value(SETTINGS_FORMATION).toString().toUtf8()).array();
+    for (const QJsonValue& value : stored) {
+        const QJsonObject item = value.toObject();
+        const QString id = item.value(QStringLiteral("instrument")).toString();
+        const int count = std::clamp(item.value(QStringLiteral("count")).toInt(), 0, MAX_INSTRUMENT_COUNT);
+        if (!id.isEmpty() && count > 0) {
+            m_counts[id] = count;
+        }
+    }
+}
+
+void AtelierBridge::storeFormation() const
+{
+    QJsonArray array;
+    for (auto it = m_counts.cbegin(); it != m_counts.cend(); ++it) {
+        array.append(QJsonObject { { "instrument", it.key() }, { "count", it.value() } });
+    }
+    QSettings settings;
+    settings.setValue(SETTINGS_FORMATION, QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
+}
+
+void AtelierBridge::setFormationNotice(const QString& text)
+{
+    if (m_formationNotice == text) {
+        return;
+    }
+    m_formationNotice = text;
+    emit formationNoticeChanged();
+}
+
+void AtelierBridge::loadSavedFormations()
+{
+    callApi("GET", QStringLiteral("/v1/formations"), QJsonDocument(), [this](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            if (status != 0) {
+                setFormationNotice(apiError(status, json));
+            }
+            return;
+        }
+        m_savedFormations.clear();
+        const QJsonObject all = json.object();
+        for (auto it = all.constBegin(); it != all.constEnd(); ++it) {
+            QVariantList items;
+            for (const QJsonValue& value : it.value().toArray()) {
+                const QJsonObject item = value.toObject();
+                items.append(QVariantMap { { "instrument", item.value(QStringLiteral("instrument")).toString() },
+                                           { "count", item.value(QStringLiteral("count")).toInt() } });
+            }
+            m_savedFormations.append(QVariantMap { { "name", it.key() }, { "items", items } });
+        }
+        emit savedFormationsChanged();
+    });
+}
+
+void AtelierBridge::loadSavedFormation(const QString& name)
+{
+    for (const QVariant& v : m_savedFormations) {
+        const QVariantMap map = v.toMap();
+        if (map.value("name").toString() == name) {
+            setFormation(map.value("items").toList());
+            setFormationNotice(tr("Formação “%1” carregada.").arg(name));
+            return;
+        }
+    }
+}
+
+void AtelierBridge::saveFormation(const QString& name)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()) {
+        setFormationNotice(tr("Escreva um nome para a formação."));
+        return;
+    }
+    const QVariantList chosen = formation();
+    if (chosen.isEmpty()) {
+        setFormationNotice(tr("Escolha pelo menos um instrumento antes de salvar."));
+        return;
+    }
+    QJsonArray items;
+    for (const QVariant& v : chosen) {
+        const QVariantMap map = v.toMap();
+        items.append(QJsonObject { { "instrument", map.value("instrument").toString() }, { "count", map.value("count").toInt() } });
+    }
+    callApi("PUT", QStringLiteral("/v1/formations/") + encoded(trimmed), QJsonDocument(items), [this, trimmed](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            setFormationNotice(apiError(status, json));
+            return;
+        }
+        setFormationNotice(tr("Formação “%1” salva.").arg(trimmed));
+        loadSavedFormations();
+    });
+}
+
+void AtelierBridge::deleteFormation(const QString& name)
+{
+    if (name.isEmpty()) {
+        return;
+    }
+    callApi("DELETE", QStringLiteral("/v1/formations/") + encoded(name), QJsonDocument(), [this, name](int status, const QJsonDocument& json) {
+        if (status != 200) {
+            setFormationNotice(apiError(status, json));
+            return;
+        }
+        setFormationNotice(tr("Formação “%1” apagada.").arg(name));
+        loadSavedFormations();
+    });
+}
+
 // ------------------------------------------------------------------ teste automático
 // Roda o fluxo todo (enviar, aplicar em vermelho, rejeitar, aceitar, desfazer) sem ninguém clicando e escreve
 // o resultado em %LOCALAPPDATA%\Atelier\logs\autotest.log. Só liga com ATELIER_AUTOTEST=1.
@@ -818,6 +1370,121 @@ void AtelierBridge::autotestSelect(const INotationPtr& notation)
     }
 }
 
+//! Modos "chat" e "chatverify" (obra, caderno e identidade da obra).
+//! chat: mostra o id da obra, envia __hello__, confere o caderno, anota uma decisão e salva a obra em
+//! ATELIER_AUTOTEST_SAVE (.mscz). A parte de renomear e reabrir é feita de fora: o script abre o arquivo
+//! renomeado com o modo chatverify, que só mostra o id e o caderno que encontrou.
+void AtelierBridge::autotestChatStep(const INotationPtr& notation)
+{
+    const QString mode = qEnvironmentVariable("ATELIER_AUTOTEST_MODE");
+    const auto yesNo = [](bool value) { return value ? QStringLiteral("sim") : QStringLiteral("nao"); };
+    const auto decisionTexts = [this]() {
+        QStringList texts;
+        for (const QVariant& v : m_decisions) {
+            texts.append(v.toMap().value("text").toString());
+        }
+        return texts.join(QStringLiteral(" | "));
+    };
+    const auto finish = [this]() {
+        autotestLog(QStringLiteral("=== teste automatico terminou ==="));
+        m_autotestTimer.stop();
+        if (qEnvironmentVariableIsSet("ATELIER_AUTOTEST_QUIT")) {
+            QCoreApplication::quit();
+        }
+    };
+    // Espera (até ~14 s) por uma resposta assíncrona do cérebro.
+    const auto waitFor = [this](bool done) {
+        if (!done && ++m_autotestWaitTicks < 20) {
+            --m_autotestStep;
+            return true;
+        }
+        m_autotestWaitTicks = 0;
+        return false;
+    };
+
+    if (mode == QLatin1String("chatverify")) {
+        switch (m_autotestStep++) {
+        case 0:
+            if (waitFor(!m_decisions.isEmpty())) {
+                return;
+            }
+            autotestLog(QStringLiteral("V1 obra reaberta:    workId=") + m_workId + QStringLiteral(" salva=") + yesNo(m_workSaved)
+                        + QStringLiteral(" decisoes=") + QString::number(m_decisions.size()) + QStringLiteral(" [") + decisionTexts() + QStringLiteral("]")
+                        + QStringLiteral(" mensagens=") + QString::number(m_messages.size()));
+            finish();
+            break;
+        default: m_autotestTimer.stop(); break;
+        }
+        return;
+    }
+
+    if (m_busy && ++m_autotestWaitTicks < 600) {
+        return;
+    }
+    m_autotestWaitTicks = 0;
+
+    switch (m_autotestStep++) {
+    case 0:
+        autotestLog(QStringLiteral("W1 obra aberta:      workId=") + m_workId + QStringLiteral(" naoVazio=") + yesNo(!m_workId.isEmpty())
+                    + QStringLiteral(" salva=") + yesNo(m_workSaved) + QStringLiteral(" modo=") + m_mode);
+        autotestSelect(notation);
+        break;
+    case 1:
+        setCommand(QStringLiteral("__hello__"));
+        sendSelection();
+        break;
+    case 2: {
+        autotestLog(QStringLiteral("W2 apos enviar:      ") + autotestSnapshot() + QStringLiteral(" proposalId=") + m_lastProposalId);
+        // O pedido de teste __hello__ o cérebro não grava no caderno; grava aqui o par de mensagens que
+        // um pedido de verdade deixa, para conferir que o painel relê o caderno.
+        const QString work = m_workId;
+        const QString proposalId = m_lastProposalId;
+        callApi("POST", QStringLiteral("/v1/notebook/messages"),
+                jsonOf({ { "work", work }, { "role", "tiago" }, { "text", "__hello__" } }),
+                [this, work, proposalId](int, const QJsonDocument&) {
+            callApi("POST", QStringLiteral("/v1/notebook/messages"),
+                    jsonOf({ { "work", work }, { "role", "atelier" }, { "text", "Proposta de teste." }, { "proposal_id", proposalId } }),
+                    [this](int, const QJsonDocument&) { reloadNotebook(); });
+        });
+    } break;
+    case 3:
+        if (waitFor(m_messages.size() >= 2)) {
+            return;
+        }
+        autotestLog(QStringLiteral("W3 caderno relido:   mensagens=") + QString::number(m_messages.size()) + QStringLiteral(" ultima=")
+                    + (m_messages.isEmpty() ? QString() : m_messages.last().toMap().value("text").toString()));
+        rejectProposal();   // a obra salva não pode levar a proposta de teste junto
+        break;
+    case 4:
+        addDecision(QStringLiteral("tema principal = trompas"));
+        break;
+    case 5:
+        if (waitFor(!m_decisions.isEmpty())) {
+            return;
+        }
+        autotestLog(QStringLiteral("W4 decisao anotada:  decisoes=") + QString::number(m_decisions.size()) + QStringLiteral(" [") + decisionTexts() + QStringLiteral("]"));
+        break;
+    case 6: {
+        const QString savePath = qEnvironmentVariable("ATELIER_AUTOTEST_SAVE");
+        project::INotationProjectPtr project = globalContext()->currentProject();
+        if (savePath.isEmpty() || !project) {
+            autotestLog(QStringLiteral("W5 salvar:           PULADO (sem ATELIER_AUTOTEST_SAVE)"));
+            break;
+        }
+        const muse::Ret ret = project->save(muse::io::path_t(savePath), project::SaveMode::SaveAs, false);
+        updateWorkSaved();
+        autotestLog(QStringLiteral("W5 obra salva:       ") + savePath + QStringLiteral(" ok=") + yesNo(ret.success()) + (ret ? QString() : QStringLiteral(" erro=") + QString::fromStdString(ret.toString()))
+                    + QStringLiteral(" workId=") + m_workId + QStringLiteral(" salva=") + yesNo(m_workSaved));
+    } break;
+    case 7:
+        finish();
+        break;
+    default:
+        m_autotestTimer.stop();
+        break;
+    }
+}
+
 void AtelierBridge::autotestStep()
 {
     INotationPtr notation = globalContext()->currentNotation();
@@ -827,6 +1494,10 @@ void AtelierBridge::autotestStep()
     }
 
     const QString mode = qEnvironmentVariable("ATELIER_AUTOTEST_MODE");
+    if (mode == QLatin1String("chat") || mode == QLatin1String("chatverify")) {
+        autotestChatStep(notation);
+        return;
+    }
     if (mode == QLatin1String("cancel")) {
         // Envia e cancela no meio da espera (use com um cérebro lento).
         switch (m_autotestStep++) {
@@ -951,6 +1622,7 @@ void AtelierBridge::autotestStep()
     case 3:
         autotestLog(QStringLiteral("2 apos rejeitar:     ") + autotestSnapshot());
         autotestSelect(notation);   // desfazer pode ter limpado a seleção
+        setCommand(command);        // o painel limpa o pedido depois de enviar
         sendSelection();
         break;
     case 4:

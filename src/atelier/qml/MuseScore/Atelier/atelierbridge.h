@@ -7,13 +7,17 @@
 
 #include <memory>
 
+#include <functional>
+
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QMap>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QTimer>
+#include <QVariantList>
 #include <qqmlintegration.h>
 
 #include "async/asyncable.h"
@@ -24,6 +28,7 @@
 #include "project/inotationwritersregister.h"
 #include "project/iprojectcreator.h"
 
+class QJsonDocument;
 class QNetworkReply;
 
 namespace mu::engraving {
@@ -36,7 +41,9 @@ namespace mu::atelier {
 //!  - indicador de conexão (GET /health a cada 5 s);
 //!  - envia a seleção atual (POST /v1/proposal);
 //!  - aplica a proposta numa única ação de desfazer, com as notas novas coloridas;
-//!  - Aceitar tira a cor, Rejeitar desfaz tudo.
+//!  - Aceitar tira a cor, Rejeitar desfaz tudo;
+//!  - identidade da obra (`atelierId`, guardada dentro do arquivo), caderno (conversa e decisões),
+//!    formação (instrumentos escolhidos) e gasto do mês.
 class AtelierBridge : public QObject, public muse::Contextable, public muse::async::Asyncable
 {
     Q_OBJECT
@@ -47,6 +54,19 @@ class AtelierBridge : public QObject, public muse::Contextable, public muse::asy
     Q_PROPERTY(QString explanation READ explanation NOTIFY explanationChanged)
     Q_PROPERTY(bool hasProposal READ hasProposal NOTIFY hasProposalChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+
+    Q_PROPERTY(QString workId READ workId NOTIFY workIdChanged)
+    Q_PROPERTY(bool workSaved READ workSaved NOTIFY workSavedChanged)
+    Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
+    Q_PROPERTY(QVariantList decisions READ decisions NOTIFY decisionsChanged)
+    Q_PROPERTY(QString notebookNotice READ notebookNotice NOTIFY notebookNoticeChanged)
+    Q_PROPERTY(QString mode READ mode WRITE setMode NOTIFY modeChanged)
+    Q_PROPERTY(QVariantList instruments READ instruments NOTIFY instrumentsChanged)
+    Q_PROPERTY(QVariantList formation READ formation WRITE setFormation NOTIFY formationChanged)
+    Q_PROPERTY(QString formationSummary READ formationSummary NOTIFY formationChanged)
+    Q_PROPERTY(QVariantList savedFormations READ savedFormations NOTIFY savedFormationsChanged)
+    Q_PROPERTY(QString formationNotice READ formationNotice NOTIFY formationNoticeChanged)
+    Q_PROPERTY(QString monthSpend READ monthSpend NOTIFY monthSpendChanged)
 
     QML_ELEMENT
 
@@ -66,11 +86,39 @@ public:
     bool hasProposal() const { return m_hasProposal; }
     bool busy() const { return m_busy; }
 
+    QString workId() const { return m_workId; }
+    bool workSaved() const { return m_workSaved; }
+    QVariantList messages() const;
+    QVariantList decisions() const { return m_decisions; }
+    QString notebookNotice() const { return m_notebookNotice; }
+    QString mode() const { return m_mode; }
+    void setMode(const QString& mode);
+    QVariantList instruments() const { return m_instruments; }
+    QVariantList formation() const;
+    void setFormation(const QVariantList& items);
+    QString formationSummary() const;
+    QVariantList savedFormations() const { return m_savedFormations; }
+    QString formationNotice() const { return m_formationNotice; }
+    QString monthSpend() const { return m_monthSpend; }
+
     Q_INVOKABLE void refreshHealth();
     Q_INVOKABLE void sendSelection();
     Q_INVOKABLE void cancelRequest();
     Q_INVOKABLE void acceptProposal();
     Q_INVOKABLE void rejectProposal();
+
+    // obra e caderno
+    Q_INVOKABLE void loadWork();
+    Q_INVOKABLE void addDecision(const QString& text);
+    Q_INVOKABLE void removeDecision(const QString& id);
+
+    // formação
+    Q_INVOKABLE int formationCount(const QString& instrumentId) const;
+    Q_INVOKABLE void adjustFormation(const QString& instrumentId, int delta);
+    Q_INVOKABLE void clearFormation();
+    Q_INVOKABLE void loadSavedFormation(const QString& name);
+    Q_INVOKABLE void saveFormation(const QString& name);
+    Q_INVOKABLE void deleteFormation(const QString& name);
 
 signals:
     void connectedChanged();
@@ -78,11 +126,24 @@ signals:
     void explanationChanged();
     void hasProposalChanged();
     void busyChanged();
+    void workIdChanged();
+    void workSavedChanged();
+    void messagesChanged();
+    void decisionsChanged();
+    void notebookNoticeChanged();
+    void modeChanged();
+    void instrumentsChanged();
+    void formationChanged();
+    void savedFormationsChanged();
+    void formationNoticeChanged();
+    void monthSpendChanged();
 
 private:
     static constexpr int POLL_INTERVAL_MS = 5000;
     static constexpr int HEALTH_TIMEOUT_MS = 3000;
     static constexpr int PROPOSAL_TIMEOUT_MS = 90000;
+    static constexpr int API_TIMEOUT_MS = 10000;
+    static constexpr int MAX_INSTRUMENT_COUNT = 8;
 
     void setConnected(bool connected, const QString& model = QString());
     void setExplanation(const QString& text);
@@ -106,7 +167,29 @@ private:
     void autotestStep();
     void autotestSelect(const notation::INotationPtr& notation);
     void autotestLog(const QString& line);
+    void autotestChatStep(const notation::INotationPtr& notation);
     QString autotestSnapshot() const;
+
+    // conversa com o cérebro (caderno, formações, instrumentos, gasto)
+    using ApiCallback = std::function<void (int status, const QJsonDocument& json)>;
+    void callApi(const QByteArray& verb, const QString& path, const QJsonDocument& body, ApiCallback done);
+    static QString apiError(int status, const QJsonDocument& json);
+
+    // obra e caderno
+    void updateWork();
+    void updateWorkSaved();
+    void reloadNotebook();
+    void setNotebookNotice(const QString& text);
+    void noteNotebookWrite();
+
+    // formação, instrumentos e gasto
+    void loadInstruments();
+    void loadSavedFormations();
+    void refreshUsage();
+    void setFormationNotice(const QString& text);
+    void loadStoredFormation();
+    void storeFormation() const;
+    QString instrumentName(const QString& id) const;
 
     // aceitar automaticamente quando o compositor edita a partitura
     void watchNotation();
@@ -132,6 +215,25 @@ private:
     size_t m_stateIndexAfterProposal = 0;
     bool m_applying = false;
     notation::INotationWeakPtr m_watchedNotation;
+
+    // obra e caderno
+    QString m_workId;
+    bool m_workSaved = true;
+    bool m_workIdUnpersisted = false;   // o id acabou de ser criado e ainda não está no arquivo da obra
+    QString m_pendingCommand;           // pedido enviado e ainda sem resposta (aparece no chat)
+    QString m_lastProposalId;
+    QString m_lastExplanation;
+    QVariantList m_messages;
+    QVariantList m_decisions;
+    QString m_notebookNotice;
+    QString m_mode = QStringLiteral("orquestrar");
+
+    // formação
+    QVariantList m_instruments;
+    QMap<QString, int> m_counts;
+    QVariantList m_savedFormations;
+    QString m_formationNotice;
+    QString m_monthSpend;
 
     // teste automático
     QTimer m_autotestTimer;

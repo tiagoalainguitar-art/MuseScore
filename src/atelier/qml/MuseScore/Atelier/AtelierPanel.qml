@@ -19,7 +19,7 @@ Item {
     property int navigationOrderStart: 0
 
     AtelierBridge {
-        id: bridge
+        id: atelierBridge
     }
 
     NavigationPanel {
@@ -36,7 +36,7 @@ Item {
             margins: 12
         }
 
-        spacing: 10
+        spacing: 8
 
         // Indicador de conexão com o cérebro
         RowLayout {
@@ -52,7 +52,7 @@ Item {
                 Layout.topMargin: 3
 
                 radius: 6
-                color: bridge.connected ? "#2E9E5B" : "#C0392B"
+                color: atelierBridge.connected ? "#2E9E5B" : "#C0392B"
             }
 
             StyledTextLabel {
@@ -60,10 +60,85 @@ Item {
 
                 Layout.fillWidth: true
 
-                text: bridge.statusText
+                text: atelierBridge.statusText
                 horizontalAlignment: Text.AlignLeft
                 wrapMode: Text.WordWrap
                 maximumLineCount: 3
+            }
+        }
+
+        // Obra sem arquivo: o caderno funciona, mas só fica guardado se a obra for salva
+        StyledTextLabel {
+            Layout.fillWidth: true
+
+            visible: !atelierBridge.workSaved
+            text: qsTrc("atelier", "Salve a obra para guardar o caderno.")
+            font: ui.theme.bodyBoldFont
+            horizontalAlignment: Text.AlignLeft
+            wrapMode: Text.WordWrap
+            maximumLineCount: 3
+        }
+
+        SeparatorLine {
+            Layout.fillWidth: true
+        }
+
+        StyledTabBar {
+            id: tabBar
+
+            Layout.fillWidth: true
+            spacing: 12
+
+            StyledTabButton {
+                text: qsTrc("atelier", "Chat")
+                fillWidth: true
+
+                navigation.panel: navPanel
+                navigation.row: 0
+                navigation.column: 0
+            }
+
+            StyledTabButton {
+                text: qsTrc("atelier", "Formação")
+                fillWidth: true
+
+                navigation.panel: navPanel
+                navigation.row: 0
+                navigation.column: 1
+            }
+
+            StyledTabButton {
+                text: qsTrc("atelier", "Caderno")
+                fillWidth: true
+
+                navigation.panel: navPanel
+                navigation.row: 0
+                navigation.column: 2
+            }
+        }
+
+        StackLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            currentIndex: tabBar.currentIndex
+
+            ChatView {
+                bridge: atelierBridge
+                navigationPanel: navPanel
+                navigationRowStart: 10
+            }
+
+            FormationView {
+                bridge: atelierBridge
+                navigationPanel: navPanel
+                navigationRowStart: 20
+            }
+
+            NotebookView {
+                bridge: atelierBridge
+                navigationPanel: navPanel
+                navigationRowStart: 30
             }
         }
 
@@ -71,83 +146,7 @@ Item {
             Layout.fillWidth: true
         }
 
-        StyledTextLabel {
-            Layout.fillWidth: true
-
-            text: qsTrc("atelier", "O que você quer?")
-            font: ui.theme.bodyBoldFont
-            horizontalAlignment: Text.AlignLeft
-        }
-
-        TextInputArea {
-            id: commandInput
-
-            Layout.fillWidth: true
-            Layout.preferredHeight: 90
-
-            hint: qsTrc("atelier", "Ex.: orquestra pra cordas à la Debussy")
-            currentText: bridge.command
-
-            navigation.panel: navPanel
-            navigation.row: 0
-
-            onTextChanged: function(newTextValue) {
-                bridge.command = newTextValue
-            }
-        }
-
-        FlatButton {
-            id: sendButton
-
-            Layout.fillWidth: true
-
-            text: qsTrc("atelier", "Enviar seleção")
-            accentButton: true
-            enabled: bridge.connected && !bridge.busy
-
-            navigation.panel: navPanel
-            navigation.row: 1
-
-            onClicked: bridge.sendSelection()
-        }
-
-        FlatButton {
-            id: cancelButton
-
-            Layout.fillWidth: true
-
-            visible: bridge.busy
-
-            text: qsTrc("atelier", "Cancelar")
-
-            navigation.panel: navPanel
-            navigation.row: 2
-
-            onClicked: bridge.cancelRequest()
-        }
-
-        StyledFlickable {
-            id: explanationFlickable
-
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-
-            contentWidth: width
-            contentHeight: explanationLabel.implicitHeight
-
-            StyledTextLabel {
-                id: explanationLabel
-
-                width: explanationFlickable.width
-
-                text: bridge.explanation
-                horizontalAlignment: Text.AlignLeft
-                verticalAlignment: Text.AlignTop
-                wrapMode: Text.WordWrap
-                maximumLineCount: -1
-            }
-        }
-
+        // Aceitar e Rejeitar valem para a proposta pendente e ficam visíveis em todas as abas
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
@@ -156,26 +155,26 @@ Item {
                 Layout.fillWidth: true
 
                 text: qsTrc("atelier", "Aceitar")
-                enabled: bridge.hasProposal
+                enabled: atelierBridge.hasProposal
 
                 navigation.panel: navPanel
-                navigation.row: 3
+                navigation.row: 100
                 navigation.column: 0
 
-                onClicked: bridge.acceptProposal()
+                onClicked: atelierBridge.acceptProposal()
             }
 
             FlatButton {
                 Layout.fillWidth: true
 
                 text: qsTrc("atelier", "Rejeitar")
-                enabled: bridge.hasProposal
+                enabled: atelierBridge.hasProposal
 
                 navigation.panel: navPanel
-                navigation.row: 3
+                navigation.row: 100
                 navigation.column: 1
 
-                onClicked: bridge.rejectProposal()
+                onClicked: atelierBridge.rejectProposal()
             }
         }
     }
