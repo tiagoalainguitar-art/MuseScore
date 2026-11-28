@@ -22,6 +22,13 @@ Item {
         id: atelierBridge
     }
 
+    // Painel fechado (ou escondido): a versão final das propostas aceitas vai para o cérebro.
+    onVisibleChanged: {
+        if (!visible) {
+            atelierBridge.flushLearning()
+        }
+    }
+
     NavigationPanel {
         id: navPanel
         name: "AtelierPanel"

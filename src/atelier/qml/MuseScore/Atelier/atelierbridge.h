@@ -8,6 +8,7 @@
 #include <memory>
 
 #include <functional>
+#include <vector>
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -25,6 +26,7 @@
 
 #include "context/iglobalcontext.h"
 #include "notation/iinstrumentsrepository.h"
+#include "project/inotationproject.h"
 #include "project/inotationwritersregister.h"
 #include "project/iprojectcreator.h"
 
@@ -106,6 +108,7 @@ public:
     Q_INVOKABLE void cancelRequest();
     Q_INVOKABLE void acceptProposal();
     Q_INVOKABLE void rejectProposal();
+    Q_INVOKABLE void flushLearning();   // o painel fechou: manda ao cérebro a versão final das propostas aceitas
 
     // obra e caderno
     Q_INVOKABLE void loadWork();
@@ -147,6 +150,7 @@ private:
     static constexpr int PROPOSAL_TIMEOUT_MS = 90000;
     static constexpr int API_TIMEOUT_MS = 10000;
     static constexpr int MAX_INSTRUMENT_COUNT = 8;
+    static constexpr size_t MAX_TRACKED_PROPOSALS = 20;   // aceitas sem versão final que a ponte acompanha
 
     void setConnected(bool connected, const QString& model = QString());
     void setExplanation(const QString& text);
@@ -155,6 +159,7 @@ private:
     void onHealthFinished(QNetworkReply* reply);
 
     // envio
+    bool exportMusicXml(const notation::INotationPtr& notation, QString& musicXml, QString& error) const;
     QJsonObject buildRequest(const notation::INotationPtr& notation, QString& error) const;
     void onProposalFinished(QNetworkReply* reply);
 
@@ -167,6 +172,21 @@ private:
     bool replaceRegion(const notation::INotationPtr& notation, mu::engraving::Part* part, int firstIdx, int lastIdx,
                        const QByteArray& musicXml, QString& error);
     void removeProposalColor(const notation::INotationPtr& notation);
+
+    // aprendizado: o que a proposta escreveu e o compositor aceitou, para exportar a mesma região depois
+    struct LearningRecord {
+        QString proposalId;
+        QString workId;
+        notation::INotationWeakPtr notation;
+        std::vector<quint64> partIds;   // identificadores das pautas escritas, na ordem das operações
+        int firstIdx = 0;               // posições do primeiro e do último compasso escritos
+        int lastIdx = -1;
+    };
+    QJsonArray learningTokens(const notation::INotationPtr& notation, const LearningRecord& record) const;
+    void learningAccepted();
+    void finalizeLearning();
+    void watchProject();
+    void learningNote(const QString& line);
 
     // teste automático (só com a variável de ambiente ATELIER_AUTOTEST; ver fork/LEIA-ME.md)
     void startAutotest();
@@ -222,6 +242,9 @@ private:
     size_t m_stateIndexAfterProposal = 0;
     bool m_applying = false;
     notation::INotationWeakPtr m_watchedNotation;
+    LearningRecord m_pendingLearning;                // da proposta pendente
+    std::vector<LearningRecord> m_acceptedLearning;  // aceitas e ainda sem versão final
+    std::weak_ptr<project::INotationProject> m_watchedProject;
 
     // obra e caderno
     QString m_workId;
