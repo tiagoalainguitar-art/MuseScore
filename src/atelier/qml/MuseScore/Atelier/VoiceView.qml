@@ -498,19 +498,17 @@ Item {
                     onClicked: root.runCommand()
                 }
 
-                Btn {
-                    Layout.fillWidth: true
-
-                    text: qsTrc("atelier", "Ditar o pedido (em breve)")
-                    enabled: false
+                MicButton {
+                    bridge: root.bridge
+                    key: "dictationVoiceCommand"
                     view: root
                     nav: 23
-                }
-
-                Lbl {
-                    text: root.status && root.status.ditado && root.status.ditado.mensagem ? root.status.ditado.mensagem : qsTrc("atelier", "Por enquanto, escreva o pedido. Dica: no Windows, a tecla Windows + H deixa você ditar em qualquer caixa de texto.")
-                    dim: true
-                    maximumLineCount: 5
+                    onTranscribed: function(text) {
+                        root.voiceCommand = root.voiceCommand.trim() === "" ? text : root.voiceCommand.trim() + " " + text
+                    }
+                    onFailed: function(message) {
+                        root.notice = message
+                    }
                 }
             }
 
